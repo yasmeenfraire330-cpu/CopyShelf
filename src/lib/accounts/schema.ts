@@ -84,6 +84,21 @@ const STATEMENTS: string[] = [
   `create index if not exists stripe_events_subscription_idx on stripe_events (subscription_id)`,
   `create index if not exists stripe_events_customer_idx on stripe_events (customer_id)`,
   `create index if not exists stripe_events_email_idx on stripe_events (email)`,
+  // Login rate limiting (see login-guard.ts): one row per recorded sign-in or
+  // sign-up attempt. Failure rows drive the per-email cooldown and the per-IP
+  // spray cap; success rows are the audit trail and their write is what clears
+  // an email's failure streak. Rows older than 24h are pruned on every write,
+  // so the table stays small without a scheduled job.
+  `create table if not exists login_attempts (
+     id bigserial primary key,
+     email text not null,
+     ip text,
+     success boolean not null default false,
+     attempted_at timestamptz not null default now()
+   )`,
+  `create index if not exists login_attempts_email_time_idx on login_attempts (email, attempted_at)`,
+  `create index if not exists login_attempts_ip_time_idx on login_attempts (ip, attempted_at)`,
+  `create index if not exists login_attempts_attempted_idx on login_attempts (attempted_at)`,
 ];
 
 /** Run the DDL straight through. Always safe to call; never cached. */
