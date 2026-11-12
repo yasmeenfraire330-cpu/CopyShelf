@@ -19,6 +19,7 @@ pretend to work.
 | `src/lib/accounts/schema.ts` | Idempotent DDL, memoised migration (`ensureSchema`) |
 | `src/lib/accounts/password.ts` | `Bun.password` argon2id, scrypt fallback; hash/verify |
 | `src/lib/accounts/users.ts` | `signUpUser`, `signInUser`, email normalisation, visitor-facing messages |
+| `src/lib/accounts/login-guard.ts` | DB-backed login rate limiting: per-email cooldown + per-IP spray cap |
 | `src/lib/accounts/sessions.ts` | 32-byte tokens, SHA-256 storage, 30-day expiry, revoke, cleanup |
 | `src/lib/accounts/quota.ts` | `DAILY_GENERATION_CAP`, per-account daily count, allowance decision |
 | `src/lib/accounts/save.ts` | Save a successful generation; list saved history |
@@ -47,11 +48,37 @@ sessions     (token_hash text pk, user_id uuid fk → users on delete cascade,
 generations  (id uuid pk default gen_random_uuid(), user_id uuid fk → users on delete cascade,
               inputs jsonb, outputs jsonb, created_at timestamptz)
              index generations_user_created_idx on (user_id, created_at desc)
+
+login_attempts (id bigserial pk, email text not null, ip text nullable,
+                success boolean not null, attempted_at timestamptz not null default now())
+             indexes on (email, attempted_at), (ip, attempted_at), (attempted_at)
 ```
 
 `inputs` stores product name, category, raw notes, target customer, tone and
 include-words; `outputs` stores the title, the five bullets, the description and
 the meta description exactly as returned.
+
+## Login rate limiting
+
+`src/lib/accounts/login-guard.ts`, applied inside the `signIn` and `signUp`
+server functions before any credential work:
+
+- **Per email:** 5 failed sign-ins in a 15-minute window pause further sign-in
+  attempts for that email (a wrong-password brute force on one address).
+- **Per IP:** 30 failed attempts in a 1-hour window pause further attempts from
+  that address, across all emails (password-spray across many addresses).
+  Sign-up failures count toward the IP cap only — a failed sign-up can never
+  lock sign-in for the email it named.
+- A successful sign-in clears that email's failure streak.
+- Attempts refused by the guard are recorded nowhere, so hammering a locked
+  account never extends the lock; every cooldown expires by itself and there
+  is no manual unlock. The lockout response is identical whether or not the
+  email has an account (the guard never reads `users`).
+- Only rows for actual processed attempts are recorded (a malformed email is
+  never recorded); rows older than 24 hours are pruned on every recorded
+  attempt, so the table stays small without a scheduled job.
+- The IP comes from the same `x-forwarded-for` read the generator limiter uses;
+  when it is unreadable the caller is covered by the per-email cap only.
 
 ## Authentication
 

@@ -21,6 +21,13 @@ import {
 } from "~/lib/accounts/reset-flow";
 import { buildResetLink } from "~/lib/accounts/reset-tokens";
 import { sendPasswordResetEmail } from "~/lib/accounts/mail";
+import {
+  checkSignInAllowed,
+  checkSignupIpAllowed,
+  loginLockMessage,
+  recordSignInAttempt,
+  recordSignupFailure,
+} from "~/lib/accounts/login-guard";
 
 /**
  * The account surface for the app: signUp, signIn, signOut and currentUser.
@@ -139,6 +146,22 @@ const unavailable = (): AuthResult => ({
   message: MESSAGES.unavailable,
 });
 
+/**
+ * The caller's address for the login guard, behind the platform's proxy — the
+ * same read the generator's limiter uses. Null when unreadable: those callers
+ * stay covered by the per-email cap, and a shared "unknown" IP bucket could
+ * lock innocent strangers to one another.
+ */
+async function callerIp(): Promise<string | null> {
+  try {
+    const { getRequestIP } = await import("@tanstack/react-start/server");
+    return getRequestIP({ xForwardedFor: true })?.trim() || null;
+  } catch (error) {
+    console.error("[copyshelf] could not read caller address for the login guard", error);
+    return null;
+  }
+}
+
 export const signUp = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => coerceCredentials(data))
   .handler(async ({ data }): Promise<AuthResult> => {
@@ -151,8 +174,21 @@ export const signUp = createServerFn({ method: "POST" })
       return unavailable();
     }
 
+    // The per-IP spray cap on sign-up. Only failures (duplicate-email probes)
+    // are recorded, and only against the IP — a failed sign-up must never be
+    // able to lock sign-in for the email it named.
+    const ip = await callerIp();
+    const guard = await checkSignupIpAllowed(db, { ip });
+    if (!guard.allowed) {
+      console.warn(
+        `[copyshelf] sign-up refused by login guard (scope=${guard.scope}, wait=${String(guard.retryAfterMinutes)}m)`,
+      );
+      return { ok: false, code: "rate_limited", message: loginLockMessage(guard) };
+    }
+
     const result = await signUpUser(db, data);
     if (result.ok) await startSession(result.user);
+    else if (result.code === "email_taken") await recordSignupFailure(db, { ip });
     return result;
   });
 
@@ -168,8 +204,26 @@ export const signIn = createServerFn({ method: "POST" })
       return unavailable();
     }
 
+    // Brute-force guard, before any credential work: both caps are sliding
+    // windows over recorded failures. Refused attempts are recorded nowhere,
+    // so hammering cannot extend a lockout, and the refusal is identical
+    // whether or not the email has an account.
+    const ip = await callerIp();
+    const guard = await checkSignInAllowed(db, { email: data.email, ip });
+    if (!guard.allowed) {
+      console.warn(
+        `[copyshelf] sign-in refused by login guard (scope=${guard.scope}, wait=${String(guard.retryAfterMinutes)}m)`,
+      );
+      return { ok: false, code: "rate_limited", message: loginLockMessage(guard) };
+    }
+
     const result = await signInUser(db, data);
-    if (result.ok) await startSession(result.user);
+    if (result.ok) {
+      await recordSignInAttempt(db, { email: data.email, ip, success: true });
+      await startSession(result.user);
+    } else if (result.code === "invalid_credentials") {
+      await recordSignInAttempt(db, { email: data.email, ip, success: false });
+    }
     return result;
   });
 
