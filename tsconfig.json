@@ -1,0 +1,34 @@
+{
+  "include": ["**/*.ts", "**/*.tsx"],
+  "//": "Test files run under Bun, whose `bun:test` types are not part of this tsconfig's `types` list; excluding them keeps `tsc --noEmit` clean for shipped code. serve.ts likewise only ever runs under Bun (`Bun.serve`, `import.meta.dir`).",
+  "exclude": ["src/lib/accounts/__tests__", "serve.ts"],
+  "compilerOptions": {
+    "target": "ES2022",
+    "jsx": "react-jsx",
+    "module": "ESNext",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
+
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+
+    "skipLibCheck": true,
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUncheckedSideEffectImports": true,
+    "baseUrl": ".",
+    "paths": {
+      "~/*": ["./src/*"]
+    },
+
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "resolveJsonModule": true,
+    "allowJs": true,
+    "forceConsistentCasingInFileNames": true
+  }
+}

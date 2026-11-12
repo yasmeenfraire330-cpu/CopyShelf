@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
+  <!-- CopyShelf favicon: the brand mark — the living logo's resting CS monogram, an emerald C arc wrapping a charcoal S. Light chip so it reads on light and dark tab bars. -->
+  <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="#F1F5F9" stroke="#E2E8F0"/>
+  <path d="M23.07 24.43 A11 11 0 1 1 23.07 7.57" fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round"/>
+  <path d="M19 13 A3 3 0 0 0 13 13 L19 19 A3 3 0 0 1 13 19" fill="none" stroke="#1F2937" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- CopyShelf sitemap. Base URL matches SITE_URL in src/lib/social.ts; update
+     both together. lastmod: 2026-11-07 (brand assets page added). -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/</loc>
+    <lastmod>2026-11-06</lastmod>
+  </url>
+  <url>
+    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/guides/product-descriptions</loc>
+    <lastmod>2026-11-06</lastmod>
+  </url>
+  <url>
+    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/guides/etsy-listings</loc>
+    <lastmod>2026-11-06</lastmod>
+  </url>
+  <url>
+    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/guides/meta-descriptions</loc>
+    <lastmod>2026-11-06</lastmod>
+  </url>
+  <url>
+    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/faq</loc>
+    <lastmod>2026-11-06</lastmod>
+  </url>
+  <url>
+    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/brand</loc>
+    <lastmod>2026-11-06</lastmod>
+  </url>
+</urlset>

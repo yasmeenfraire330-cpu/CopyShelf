@@ -1,0 +1,91 @@
+import type { Sql } from "~/lib/accounts/types";
+
+/**
+ * Accounts schema for CopyShelf.
+ *
+ * Idempotent by construction (`if not exists` everywhere), so it is safe to run
+ * on every cold start and safe to re-run by hand. It is applied automatically on
+ * the first database use of a process (`ensureSchema`) and can be run manually
+ * with `bun run migrate` — see ACCOUNTS.md at the site root.
+ *
+ * Nothing here touches secrets; the statements are plain DDL.
+ */
+
+const STATEMENTS: string[] = [
+  `create table if not exists users (
+     id uuid primary key default gen_random_uuid(),
+     email text not null,
+     password_hash text not null,
+     is_pro boolean not null default false,
+     created_at timestamptz not null default now()
+   )`,
+  // Email is normalised to lowercase before it is stored; the unique index on
+  // lower(email) is the belt-and-braces guard so a casing slip can never create
+  // a second account for the same address.
+  `create unique index if not exists users_email_key on users (lower(email))`,
+  // Adds the Pro flag to a users table created before it existed; a no-op when
+  // the column is already there (either from the create above or a prior run).
+  `alter table users add column if not exists is_pro boolean not null default false`,
+  // Links an account to the Stripe customer/subscription that paid for it, so
+  // lifecycle events that carry no email (a real customer.subscription.deleted
+  // event carries only the ids) can still find the account. Nullable: accounts
+  // that predate this column have no ids until their next checkout completes.
+  `alter table users add column if not exists stripe_customer_id text`,
+  `alter table users add column if not exists stripe_subscription_id text`,
+  `create table if not exists sessions (
+     token_hash text primary key,
+     user_id uuid not null references users (id) on delete cascade,
+     created_at timestamptz not null default now(),
+     expires_at timestamptz not null
+   )`,
+  `create index if not exists sessions_user_id_idx on sessions (user_id)`,
+  `create index if not exists sessions_expires_at_idx on sessions (expires_at)`,
+  `create table if not exists generations (
+     id uuid primary key default gen_random_uuid(),
+     user_id uuid not null references users (id) on delete cascade,
+     inputs jsonb not null,
+     outputs jsonb not null,
+     created_at timestamptz not null default now()
+   )`,
+  // Serves both the per-account daily count and the saved-history list.
+  `create index if not exists generations_user_created_idx on generations (user_id, created_at desc)`,
+];
+
+/** Run the DDL straight through. Always safe to call; never cached. */
+export async function applySchema(db: Sql): Promise<void> {
+  for (const statement of STATEMENTS) {
+    // Tagged-template call with no interpolated values: the driver sends the
+    // statement as a parameterless query.
+    const strings = Object.assign([statement], { raw: [statement] }) as unknown as TemplateStringsArray;
+    await db(strings);
+  }
+}
+
+type SchemaCache = { db: Sql; promise: Promise<void> } | null;
+
+/**
+ * Memoised migration: at most one attempt per process per database handle.
+ * If the attempt fails (database not reachable yet), the cache is cleared so the
+ * next request can retry rather than being stuck with a rejected promise.
+ */
+let cache: SchemaCache = null;
+
+export function ensureSchema(db: Sql): Promise<void> {
+  if (cache && cache.db === db) return cache.promise;
+
+  const promise = applySchema(db);
+  cache = { db, promise };
+  promise.catch((error: unknown) => {
+    if (cache && cache.promise === promise) cache = null;
+    console.error("[copyshelf] accounts schema migration failed", error);
+  });
+  return promise;
+}
+
+/** Test seam: forget the memoised migration. */
+export function resetSchemaCache(): void {
+  cache = null;
+}
+
+/** Exposed so the manual migration script and ACCOUNTS.md stay in step. */
+export const SCHEMA_STATEMENTS: readonly string[] = STATEMENTS;

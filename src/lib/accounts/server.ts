@@ -1,0 +1,229 @@
+import { createServerFn } from "@tanstack/react-start";
+
+import { db, isDatabaseConfigured } from "~/lib/accounts/db";
+import { ensureSchema } from "~/lib/accounts/schema";
+import { usageForSession } from "~/lib/accounts/quota";
+import {
+  createSession,
+  deleteSession,
+  hashSessionToken,
+  SESSION_COOKIE,
+  SESSION_TTL_SECONDS,
+  userForSessionToken,
+} from "~/lib/accounts/sessions";
+import type { AuthResult, PublicUser } from "~/lib/accounts/types";
+import { MESSAGES, signInUser, signUpUser } from "~/lib/accounts/users";
+
+/**
+ * The account surface for the app: signUp, signIn, signOut and currentUser.
+ *
+ * Server-side only — every handler runs on the server through
+ * `createServerFn`, so the cookie value, the session token and the password
+ * never exist in browser code. The UI is not built yet; these are the endpoints
+ * it will call.
+ *
+ * When no database is connected every handler degrades honestly: sign-up and
+ * sign-in report that accounts are not switched on, currentUser reports signed
+ * out, and nothing throws or names an internal setting.
+ */
+
+/** What the client is allowed to know about the caller's session. */
+export type SessionState = {
+  signedIn: boolean;
+  user: PublicUser | null;
+  /** Honest switch for the future UI: accounts are usable or they are not. */
+  accountsAvailable: boolean;
+};
+
+export type SignOutResult = { ok: true };
+
+type AuthCookieOptions = {
+  httpOnly: true;
+  secure: true;
+  sameSite: "lax";
+  path: "/";
+  maxAge: number;
+};
+
+const COOKIE_OPTIONS: AuthCookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "lax",
+  path: "/",
+  maxAge: SESSION_TTL_SECONDS,
+};
+
+async function readSessionCookie(): Promise<string | null> {
+  try {
+    const { getCookie } = await import("@tanstack/react-start/server");
+    return getCookie(SESSION_COOKIE) ?? null;
+  } catch (error) {
+    console.error("[copyshelf] could not read session cookie", error);
+    return null;
+  }
+}
+
+async function writeSessionCookie(token: string): Promise<void> {
+  try {
+    const { setCookie } = await import("@tanstack/react-start/server");
+    setCookie(SESSION_COOKIE, token, COOKIE_OPTIONS);
+  } catch (error) {
+    console.error("[copyshelf] could not set session cookie", error);
+  }
+}
+
+async function clearSessionCookie(): Promise<void> {
+  try {
+    const { deleteCookie } = await import("@tanstack/react-start/server");
+    deleteCookie(SESSION_COOKIE, { path: "/", httpOnly: true, secure: true, sameSite: "lax" });
+  } catch (error) {
+    console.error("[copyshelf] could not clear session cookie", error);
+  }
+}
+
+/**
+ * The signed-in account for this request, or null.
+ *
+ * Used by the generator before it spends a model call. Any failure — no
+ * database, a bad cookie, an unreachable database — resolves to null (anonymous)
+ * rather than an error, so the public generator keeps working exactly as it does
+ * today. The IP limiter still covers that request.
+ */
+export async function resolveSessionUser(): Promise<PublicUser | null> {
+  if (!isDatabaseConfigured()) return null;
+  const token = await readSessionCookie();
+  if (!token) return null;
+
+  try {
+    await ensureSchema(db);
+    return await userForSessionToken(db, token);
+  } catch (error) {
+    console.error("[copyshelf] could not resolve session", error);
+    return null;
+  }
+}
+
+/** Open a session for a freshly authenticated user and put the token in the cookie. */
+async function startSession(user: PublicUser): Promise<void> {
+  try {
+    const { token } = await createSession(db, user.id);
+    await writeSessionCookie(token);
+  } catch (error) {
+    // The account exists; only the session failed. Signing them in on the next
+    // attempt is honest, and a technical message would help nobody.
+    console.error("[copyshelf] could not start session", error);
+  }
+}
+
+type CredentialsInput = { email: string; password: string };
+
+function coerceCredentials(data: unknown): CredentialsInput {
+  const record = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  return {
+    email: typeof record.email === "string" ? record.email : "",
+    password: typeof record.password === "string" ? record.password : "",
+  };
+}
+
+const unavailable = (): AuthResult => ({
+  ok: false,
+  code: "unavailable",
+  message: MESSAGES.unavailable,
+});
+
+export const signUp = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => coerceCredentials(data))
+  .handler(async ({ data }): Promise<AuthResult> => {
+    if (!isDatabaseConfigured()) return unavailable();
+
+    try {
+      await ensureSchema(db);
+    } catch (error) {
+      console.error("[copyshelf] sign-up: schema unavailable", error);
+      return unavailable();
+    }
+
+    const result = await signUpUser(db, data);
+    if (result.ok) await startSession(result.user);
+    return result;
+  });
+
+export const signIn = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => coerceCredentials(data))
+  .handler(async ({ data }): Promise<AuthResult> => {
+    if (!isDatabaseConfigured()) return unavailable();
+
+    try {
+      await ensureSchema(db);
+    } catch (error) {
+      console.error("[copyshelf] sign-in: schema unavailable", error);
+      return unavailable();
+    }
+
+    const result = await signInUser(db, data);
+    if (result.ok) await startSession(result.user);
+    return result;
+  });
+
+export const signOut = createServerFn({ method: "POST" }).handler(
+  async (): Promise<SignOutResult> => {
+    const token = await readSessionCookie();
+    if (token && isDatabaseConfigured()) {
+      try {
+        await deleteSession(db, token);
+      } catch (error) {
+        // Still clear the cookie: the browser must not keep a dead token.
+        console.error("[copyshelf] sign-out could not delete session row", error);
+      }
+    }
+    await clearSessionCookie();
+    return { ok: true };
+  },
+);
+
+export const currentUser = createServerFn({ method: "GET" }).handler(
+  async (): Promise<SessionState> => {
+    const accountsAvailable = isDatabaseConfigured();
+    if (!accountsAvailable) return { signedIn: false, user: null, accountsAvailable };
+
+    const user = await resolveSessionUser();
+    return { signedIn: user !== null, user, accountsAvailable };
+  },
+);
+
+/** What the client may show in the generator's usage counter. */
+export type UsageState = {
+  signedIn: boolean;
+  /** Which plan the caller is on — only meaningful when signedIn is true. */
+  isPro: boolean;
+  /** Generations saved since the start of the UTC day. */
+  used: number;
+  /** The caller's daily allowance (20 free, 500 Pro). */
+  cap: number;
+};
+
+/**
+ * Today's generation count for the signed-in account, or signedIn false.
+ *
+ * Backed by the pure `usageForSession` in quota.ts (unit-tested with the fake
+ * database); this wrapper only adds the session lookup. A signed-out visitor or
+ * an uncountable database day both report signedIn false, which the UI treats
+ * as "show nothing" — never a fabricated count.
+ */
+export const getMyUsage = createServerFn({ method: "GET" }).handler(async (): Promise<UsageState> => {
+  if (!isDatabaseConfigured()) return { signedIn: false, isPro: false, used: 0, cap: 0 };
+  const user = await resolveSessionUser();
+  const snapshot = await usageForSession(db, user);
+  if (!snapshot.signedIn) return { signedIn: false, isPro: false, used: 0, cap: 0 };
+  return {
+    signedIn: true,
+    isPro: snapshot.isPro,
+    used: snapshot.used,
+    cap: snapshot.cap,
+  };
+});
+
+/** Exported for tests and diagnostics: proves the raw token is never stored. */
+export function sessionTokenHash(token: string): string {
+  return hashSessionToken(token);
+}

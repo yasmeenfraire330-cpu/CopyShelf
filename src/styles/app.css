@@ -1,0 +1,279 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    @apply bg-white text-gray-900 antialiased dark:bg-gray-950 dark:text-gray-100;
+  }
+}
+
+/* Smooth anchor scrolling for the hero CTAs and nav links — off for visitors
+   who prefer reduced motion, who get the plain jump instead. */
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+/* ── Living logo ────────────────────────────────────────────────────────────────
+   The header mark plays CopyShelf's promise on a 4s CSS-only loop:
+   messy note-lines hold (0–15%), then converge with an overshoot ease and
+   resolve into the CS monogram — the emerald C arc draws itself in while the
+   charcoal S writes on and the group scales home (15–48%), the monogram holds
+   (48–85%), then everything erases away and scatters back (85–100%).
+   Element geometry is the resting frame — the CS monogram — so with animation
+   off, including prefers-reduced-motion: reduce, the mark simply rests. */
+
+.ll-a {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Note-bars and ghost notes exist only in the messy phase. */
+.ll-note,
+.ll-ghost {
+  opacity: 0;
+}
+
+.ll-b1 {
+  animation: ll-b1 4s infinite;
+}
+
+.ll-b2 {
+  animation: ll-b2 4s infinite;
+}
+
+.ll-b3 {
+  animation: ll-b3 4s infinite;
+}
+
+.ll-g4 {
+  animation: ll-g4 4s infinite;
+}
+
+.ll-g5 {
+  animation: ll-g5 4s infinite;
+}
+
+/* The monogram group: scales home with a slight overshoot as the bars land. */
+.ll-m {
+  animation: ll-m 4s infinite;
+}
+
+/* The strokes: draw on via dashoffset during the resolve, erase on the scatter. */
+.ll-mc {
+  animation: ll-mc 4s infinite;
+}
+
+.ll-ms {
+  animation: ll-ms 4s infinite;
+}
+
+/* Emerald note-line: drifts while messy, then shrinks up-left into the C arc. */
+@keyframes ll-b1 {
+  0% {
+    opacity: 1;
+    transform: translate(1.1px, 0.4px) rotate(-6.5deg) scale(1);
+    animation-timing-function: ease-in-out;
+  }
+  15% {
+    opacity: 1;
+    transform: translate(1.5px, 0.7px) rotate(-9deg) scale(1);
+    animation-timing-function: cubic-bezier(0.3, 1.45, 0.45, 1);
+  }
+  40% {
+    opacity: 0;
+    transform: translate(-2.2px, -2.8px) rotate(-9deg) scale(0.22);
+  }
+  85% {
+    opacity: 0;
+    transform: translate(-2.2px, -2.8px) rotate(-9deg) scale(0.22);
+    animation-timing-function: ease-in-out;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(1.1px, 0.4px) rotate(-6.5deg) scale(1);
+  }
+}
+
+/* Charcoal note-line: converges a beat later, up toward the S's top hook. */
+@keyframes ll-b2 {
+  0% {
+    opacity: 1;
+    transform: translate(-1.2px, 0.8px) rotate(4.5deg) scale(1);
+    animation-timing-function: ease-in-out;
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-1.7px, 1.2px) rotate(7deg) scale(1);
+    animation-timing-function: cubic-bezier(0.3, 1.45, 0.45, 1);
+  }
+  42% {
+    opacity: 0;
+    transform: translate(0.8px, -1.6px) rotate(7deg) scale(0.3);
+  }
+  85% {
+    opacity: 0;
+    transform: translate(0.8px, -1.6px) rotate(7deg) scale(0.3);
+    animation-timing-function: ease-in-out;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-1.2px, 0.8px) rotate(4.5deg) scale(1);
+  }
+}
+
+/* Charcoal note-line: last to land, down toward the S's bottom hook. */
+@keyframes ll-b3 {
+  0% {
+    opacity: 1;
+    transform: translate(0.7px, -0.3px) rotate(-3deg) scale(1);
+    animation-timing-function: ease-in-out;
+  }
+  21% {
+    opacity: 1;
+    transform: translate(1px, -0.5px) rotate(-5deg) scale(1);
+    animation-timing-function: cubic-bezier(0.3, 1.45, 0.45, 1);
+  }
+  44% {
+    opacity: 0;
+    transform: translate(-0.4px, 1.6px) rotate(-5deg) scale(0.3);
+  }
+  85% {
+    opacity: 0;
+    transform: translate(-0.4px, 1.6px) rotate(-5deg) scale(0.3);
+    animation-timing-function: ease-in-out;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0.7px, -0.3px) rotate(-3deg) scale(1);
+  }
+}
+
+/* Loose note above the stack: drifts up and dissolves during the resolve. */
+@keyframes ll-g4 {
+  0%,
+  18% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg);
+    animation-timing-function: ease-out;
+  }
+  34% {
+    opacity: 0;
+    transform: translate(1.4px, -1.6px) rotate(12deg);
+  }
+  86% {
+    opacity: 0;
+    transform: translate(1.4px, -1.6px) rotate(12deg);
+    animation-timing-function: ease-in-out;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg);
+  }
+}
+
+/* Loose note below the stack: drifts down and dissolves a beat later. */
+@keyframes ll-g5 {
+  0%,
+  21% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg);
+    animation-timing-function: ease-out;
+  }
+  37% {
+    opacity: 0;
+    transform: translate(-1.2px, 1.8px) rotate(-9deg);
+  }
+  86% {
+    opacity: 0;
+    transform: translate(-1.2px, 1.8px) rotate(-9deg);
+    animation-timing-function: ease-in-out;
+  }
+  100% {
+    opacity: 1;
+    transform: translate(0, 0) rotate(0deg);
+  }
+}
+
+/* The monogram resolves in: scales up with overshoot while the strokes draw. */
+@keyframes ll-m {
+  0%,
+  16% {
+    opacity: 0;
+    transform: rotate(-10deg) scale(0.6);
+    animation-timing-function: cubic-bezier(0.3, 1.45, 0.45, 1);
+  }
+  40% {
+    opacity: 1;
+    transform: rotate(2deg) scale(1.07);
+  }
+  48% {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+  85% {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+    animation-timing-function: ease-in-out;
+  }
+  96%,
+  100% {
+    opacity: 0;
+    transform: rotate(5deg) scale(0.9);
+  }
+}
+
+/* Emerald C arc: draws from its lower tip around to the upper tip. */
+@keyframes ll-mc {
+  0%,
+  16% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 100;
+    animation-timing-function: cubic-bezier(0.25, 0.7, 0.35, 1);
+  }
+  42% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 0;
+  }
+  85% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 0;
+    animation-timing-function: ease-in-out;
+  }
+  96%,
+  100% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 100;
+  }
+}
+
+/* Charcoal S: draws a beat behind the C, top hook → spine → bottom hook. */
+@keyframes ll-ms {
+  0%,
+  18% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 100;
+    animation-timing-function: cubic-bezier(0.25, 0.7, 0.35, 1);
+  }
+  45% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 0;
+  }
+  85% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 0;
+    animation-timing-function: ease-in-out;
+  }
+  96%,
+  100% {
+    stroke-dasharray: 100 100;
+    stroke-dashoffset: 100;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ll-a {
+    animation: none !important;
+  }
+}
