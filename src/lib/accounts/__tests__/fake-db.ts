@@ -34,6 +34,7 @@ export class FakeDb {
   generations: Row[] = [];
   stripeEvents: Row[] = [];
   passwordResets: Row[] = [];
+  loginAttempts: Row[] = [];
   /** Every statement text that reached the fake, in order (for "no query ran" assertions). */
   statements: string[] = [];
   /** When set, any matching statement throws — used to simulate storage failures. */
@@ -305,6 +306,93 @@ export class FakeDb {
       const removed = this.sessions.filter((row) => row.user_id === userId);
       this.sessions = this.sessions.filter((row) => row.user_id !== userId);
       return removed.map((row) => ({ token_hash: row.token_hash }));
+    }
+
+    // --- login_attempts (login rate limiting, see login-guard.ts) -----------
+    // Guard check for sign-in: email and IP counters in one statement
+    // (values: email, emailCutoff, email again, emailCutoff again, ip,
+    // ipCutoff, ip again, ipCutoff again). Identified by the email alias,
+    // which the IP-only sign-up check below does not carry.
+    if (
+      text.startsWith("select (select count(*)::int from login_attempts") &&
+      text.includes("email = ?")
+    ) {
+      const email = String(values[0]).toLowerCase();
+      const emailCutoff = asTime(values[1]);
+      const ip = values[4] == null ? null : String(values[4]);
+      const ipCutoff = asTime(values[5]);
+      const emailFailureRows = this.loginAttempts.filter(
+        (row) => !row.success && String(row.email).toLowerCase() === email && asTime(row.attempted_at) > emailCutoff,
+      );
+      const ipFailureRows =
+        ip == null
+          ? []
+          : this.loginAttempts.filter(
+              (row) => !row.success && row.ip === ip && asTime(row.attempted_at) > ipCutoff,
+            );
+      return [
+        {
+          email_fails: emailFailureRows.length,
+          oldest_email_fail: emailFailureRows.length
+          ? new Date(Math.min(...emailFailureRows.map((row) => asTime(row.attempted_at)))).toISOString()
+          : null,
+          ip_fails: ipFailureRows.length,
+          oldest_ip_fail: ipFailureRows.length
+            ? new Date(Math.min(...ipFailureRows.map((row) => asTime(row.attempted_at)))).toISOString()
+            : null,
+        },
+      ];
+    }
+
+    // Guard check for sign-up: the per-IP cap only.
+    if (text.startsWith("select (select count(*)::int from login_attempts")) {
+      const ip = values[0] == null ? null : String(values[0]);
+      const ipCutoff = asTime(values[1]);
+      const ipFailureRows =
+        ip == null
+          ? []
+          : this.loginAttempts.filter(
+              (row) => !row.success && row.ip === ip && asTime(row.attempted_at) > ipCutoff,
+            );
+      return [
+        {
+          ip_fails: ipFailureRows.length,
+          oldest_ip_fail: ipFailureRows.length
+            ? new Date(Math.min(...ipFailureRows.map((row) => asTime(row.attempted_at)))).toISOString()
+            : null,
+        },
+      ];
+    }
+
+    if (text.startsWith("delete from login_attempts where attempted_at < ?")) {
+      const cutoff = asTime(values[0]);
+      const removed = this.loginAttempts.filter((row) => asTime(row.attempted_at) < cutoff);
+      this.loginAttempts = this.loginAttempts.filter((row) => asTime(row.attempted_at) >= cutoff);
+      return removed.map((row) => ({ id: row.id }));
+    }
+
+    if (text.startsWith("delete from login_attempts where email = ? and success = false")) {
+      const email = String(values[0]).toLowerCase();
+      const removed = this.loginAttempts.filter(
+        (row) => !row.success && String(row.email).toLowerCase() === email,
+      );
+      this.loginAttempts = this.loginAttempts.filter(
+        (row) => row.success || String(row.email).toLowerCase() !== email,
+      );
+      return removed.map((row) => ({ id: row.id }));
+    }
+
+    if (text.startsWith("insert into login_attempts")) {
+      const [email, ip, success, attemptedAt] = values;
+      const row: Row = {
+        id: this.nextId++,
+        email: email == null ? null : String(email),
+        ip: ip == null ? null : String(ip),
+        success: success === true,
+        attempted_at: String(attemptedAt),
+      };
+      this.loginAttempts.push(row);
+      return [];
     }
 
     // --- generations -------------------------------------------------------

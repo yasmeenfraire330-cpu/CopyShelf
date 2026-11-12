@@ -43,7 +43,8 @@ export type AuthFailure = {
     | "email_taken"
     | "invalid_credentials"
     | "unavailable"
-    | "server_error";
+    | "server_error"
+    | "rate_limited";
   message: string;
 };
 export type AuthResult = AuthSuccess | AuthFailure;
