@@ -49,6 +49,29 @@ const STATEMENTS: string[] = [
    )`,
   // Serves both the per-account daily count and the saved-history list.
   `create index if not exists generations_user_created_idx on generations (user_id, created_at desc)`,
+  // Durable Stripe webhook log (see src/lib/accounts/stripe-webhook.ts).
+  //
+  // Two guards live here, both persistent so a replayed or late-delivered
+  // event can never re-grant Pro after a cancellation:
+  //   1. Idempotency — `event_id` is unique; a redelivered event is a no-op.
+  //   2. Ordering — every processed grant/deletion is recorded with Stripe's
+  //      own `created` timestamp, so a grant older than the recorded deletion
+  //      for the same subscription/customer/email is ignored (and vice versa:
+  //      a deletion older than a newer grant never clears it).
+  `create table if not exists stripe_events (
+     id bigserial primary key,
+     event_id text not null unique,
+     type text not null,
+     customer_id text,
+     subscription_id text,
+     email text,
+     event_created bigint,
+     processed_at timestamptz not null default now()
+   )`,
+  // The guard queries anchor on whichever ids/email an event carries.
+  `create index if not exists stripe_events_subscription_idx on stripe_events (subscription_id)`,
+  `create index if not exists stripe_events_customer_idx on stripe_events (customer_id)`,
+  `create index if not exists stripe_events_email_idx on stripe_events (email)`,
 ];
 
 /** Run the DDL straight through. Always safe to call; never cached. */

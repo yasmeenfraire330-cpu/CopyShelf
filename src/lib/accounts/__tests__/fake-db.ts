@@ -5,9 +5,10 @@ import type { Row, Sql } from "~/lib/accounts/types";
  *
  * The accounts modules take a `Sql` tagged-template function, so tests can pass
  * this instead of a real database. It implements only the handful of statements
- * those modules issue — including the unique lower(email) index and the
+ * those modules issue — including the unique lower(email) index, the
  * foreign-key-style ownership checks that make the duplicate-email and per-account
- * counting behaviour real rather than assumed.
+ * counting behaviour real rather than assumed, and the `stripe_events` log with
+ * its unique event_id that the webhook's idempotency and ordering guards rely on.
  */
 
 function normalise(strings: TemplateStringsArray): string {
@@ -31,11 +32,13 @@ export class FakeDb {
   users: Row[] = [];
   sessions: Row[] = [];
   generations: Row[] = [];
+  stripeEvents: Row[] = [];
   /** Every statement text that reached the fake, in order (for "no query ran" assertions). */
   statements: string[] = [];
   /** When set, any matching statement throws — used to simulate storage failures. */
   failOn: RegExp | null = null;
   private nextId = 1;
+  private nextEventSeq = 1;
 
   private id(): string {
     const value = this.nextId++;
@@ -103,26 +106,107 @@ export class FakeDb {
       return matched.map((user) => ({ id: user.id }));
     }
 
-    if (text.startsWith("update users set is_pro = false where stripe_customer_id = ?")) {
-      const customerId = String(values[0]);
-      const matched = this.users.filter((user) => user.stripe_customer_id === customerId);
-      for (const user of matched) user.is_pro = false;
-      return matched.map((user) => ({ id: user.id }));
+    if (text.startsWith("update users set is_pro = false, stripe_subscription_id = case")) {
+      // customer.subscription.deleted matched by customer id (values: sub, sub,
+      // customer) or by email (values: sub, sub, email). The stored
+      // subscription id is cleared when the event's id is absent or the same;
+      // a different id on the event is left alone.
+      const eventSubscriptionId = values[0] == null ? null : String(values[0]);
+      const byCustomer = text.includes("where stripe_customer_id = ?");
+      const email = String(values[2]).toLowerCase();
+      const customerId = byCustomer ? String(values[2]) : null;
+      const matched = this.users.filter(
+        (user) =>
+          (byCustomer && user.stripe_customer_id === customerId) ||
+          (!byCustomer && String(user.email).toLowerCase() === email),
+      );
+      for (const user of matched) {
+        user.is_pro = false;
+        if (
+          eventSubscriptionId === null ||
+          (user.stripe_subscription_id != null && user.stripe_subscription_id === eventSubscriptionId)
+        ) {
+          user.stripe_subscription_id = null;
+        }
+      }
+      return matched.map((user) => ({ id: user.id, email: user.email }));
     }
 
-    if (text.startsWith("update users set is_pro = false where stripe_subscription_id = ?")) {
+    if (
+      text.startsWith(
+        "update users set is_pro = false, stripe_subscription_id = null where stripe_subscription_id = ?",
+      )
+    ) {
+      // customer.subscription.deleted matched by subscription id: the
+      // subscription no longer exists, so the stored id goes with the flag.
       const subscriptionId = String(values[0]);
       const matched = this.users.filter((user) => user.stripe_subscription_id === subscriptionId);
-      for (const user of matched) user.is_pro = false;
-      return matched.map((user) => ({ id: user.id }));
+      for (const user of matched) {
+        user.is_pro = false;
+        user.stripe_subscription_id = null;
+      }
+      return matched.map((user) => ({ id: user.id, email: user.email }));
     }
 
-    if (text.startsWith("update users set is_pro = false where lower(email) = ?")) {
-      // customer.subscription.deleted, email fallback path.
-      const email = String(values[0]).toLowerCase();
-      const matched = this.users.filter((user) => String(user.email).toLowerCase() === email);
-      for (const user of matched) user.is_pro = false;
-      return matched.map((user) => ({ id: user.id }));
+    // --- stripe_events (durable webhook log) --------------------------------
+    if (text.startsWith("select id from stripe_events where event_id = ?")) {
+      const eventId = String(values[0]);
+      return this.stripeEvents
+        .filter((row) => row.event_id === eventId)
+        .map((row) => ({ id: row.id }));
+    }
+
+    if (
+      text.startsWith(
+        "select subscription_id, customer_id, email, event_created from stripe_events where type = ? and (",
+      )
+    ) {
+      // Ordering-guard query, grant side (values: type, sub, cus, email).
+      const [type, subscriptionId, customerId, email] = values;
+      return this.stripeEvents.filter(
+        (row) =>
+          row.type === type &&
+          ((subscriptionId != null && row.subscription_id === subscriptionId) ||
+            (customerId != null && row.customer_id === customerId) ||
+            (email != null && row.email === email)),
+      );
+    }
+
+    if (
+      text.startsWith(
+        "select subscription_id, customer_id, email, event_created from stripe_events where type in (",
+      )
+    ) {
+      // Ordering-guard query, deletion side (values: sub, cus, email); the
+      // grant types are literals in the statement.
+      const [subscriptionId, customerId, email] = values;
+      return this.stripeEvents.filter(
+        (row) =>
+          ["checkout.session.completed", "invoice.paid", "invoice.payment_succeeded"].includes(
+            String(row.type),
+          ) &&
+          ((subscriptionId != null && row.subscription_id === subscriptionId) ||
+            (customerId != null && row.customer_id === customerId) ||
+            (email != null && row.email === email)),
+      );
+    }
+
+    if (text.startsWith("insert into stripe_events")) {
+      const [eventId, type, customerId, subscriptionId, email, eventCreated] = values;
+      if (this.stripeEvents.some((row) => row.event_id === String(eventId))) {
+        // `on conflict (event_id) do nothing` — a redelivery never fails.
+        return [];
+      }
+      this.stripeEvents.push({
+        id: this.nextEventSeq++,
+        event_id: String(eventId),
+        type: String(type),
+        customer_id: customerId == null ? null : String(customerId),
+        subscription_id: subscriptionId == null ? null : String(subscriptionId),
+        email: email == null ? null : String(email),
+        event_created: eventCreated == null ? null : Number(eventCreated),
+      });
+      return [];
     }
 
     // --- sessions ----------------------------------------------------------

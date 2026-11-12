@@ -20,6 +20,13 @@ import {
  * subscription invoices only (no subscription context → no action);
  * customer.subscription.deleted matches by the stored ids first (real deletion
  * events carry no email) and falls back to email.
+ *
+ * The "durable event log" suite covers the audit's stale-event re-grant bug:
+ * every processed event is persisted in stripe_events with Stripe's `created`
+ * timestamp, giving event-id idempotency (duplicate delivery → no-op) and a
+ * per-subscription/customer/email ordering guard (a grant not strictly newer
+ * than the recorded deletion is ignored, and a deletion older than a recorded
+ * grant never clears a resubscription).
  */
 
 const SECRET = "whsec_test_secret_not_a_real_one";
@@ -496,5 +503,321 @@ describe("paid invoices", () => {
     expect(fake.users[0]?.is_pro).toBe(true);
     expect(fake.users[0]?.stripe_customer_id).toBe("cus_previous");
     expect(fake.users[0]?.stripe_subscription_id).toBe("sub_renewal");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Durable event log: idempotency + ordering (the audit's stale-event bug)
+// ---------------------------------------------------------------------------
+
+/** A fixed, obviously-fake wall clock: unix seconds. */
+const T0 = 1_700_000_000;
+
+type Fixture = Record<string, unknown>;
+
+/** The account the webhook matches, in whatever pre-event state a test needs. */
+function proUser(overrides: Fixture = {}): Fixture {
+  return {
+    id: "00000000-0000-4000-8000-000000000020",
+    email: "merchant@example.com",
+    password_hash: "hash",
+    is_pro: false,
+    created_at: new Date().toISOString(),
+    ...overrides,
+  };
+}
+
+function checkoutEvent(id: string, created: number | null, object: Fixture = {}): unknown {
+  return {
+    ...(id ? { id } : {}),
+    ...(created !== null ? { created } : {}),
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        object: "checkout.session",
+        customer_details: { email: "merchant@example.com" },
+        customer: "cus_reg_1",
+        subscription: "sub_reg_1",
+        status: "complete",
+        payment_status: "paid",
+        ...object,
+      },
+    },
+  };
+}
+
+function invoiceEvent(id: string, created: number | null, object: Fixture = {}): unknown {
+  return {
+    ...(id ? { id } : {}),
+    ...(created !== null ? { created } : {}),
+    type: "invoice.paid",
+    data: {
+      object: {
+        object: "invoice",
+        customer: "cus_reg_1",
+        subscription: "sub_reg_1",
+        customer_email: "merchant@example.com",
+        status: "paid",
+        ...object,
+      },
+    },
+  };
+}
+
+function deletionEvent(id: string, created: number | null, object: Fixture = {}): unknown {
+  return {
+    ...(id ? { id } : {}),
+    ...(created !== null ? { created } : {}),
+    type: "customer.subscription.deleted",
+    data: {
+      object: {
+        object: "subscription",
+        id: "sub_reg_1",
+        customer: "cus_reg_1",
+        ...object,
+      },
+    },
+  };
+}
+
+describe("durable event log: idempotency and ordering (stale-event regressions)", () => {
+  test("the audit repro: replaying the same checkout event after cancellation is a no-op", async () => {
+    fake.users.push(proUser());
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_audit_check", T0));
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    await applyStripeEvent(fake.sql, deletionEvent("evt_audit_del", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const replay = await applyStripeEvent(fake.sql, checkoutEvent("evt_audit_check", T0));
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.applied).toBe(false);
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("an older checkout event with a different id cannot re-grant after cancellation", async () => {
+    fake.users.push(proUser());
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_check_t0", T0));
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const stale = await applyStripeEvent(fake.sql, checkoutEvent("evt_check_older", T0 + 50));
+    expect(stale.ok).toBe(true);
+    if (!stale.ok) return;
+    expect(stale.applied).toBe(false);
+    expect(stale.note).toBe("stale_grant");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("out-of-order delivery: the deletion is processed before its grant event and Pro is not restored", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_first", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+    // The dead subscription id is cleared with the flag, so it cannot anchor
+    // anything later; the customer id stays (a resubscription reuses it).
+    expect(fake.users[0]?.stripe_subscription_id).toBeNull();
+    expect(fake.users[0]?.stripe_customer_id).toBe("cus_reg_1");
+
+    const late = await applyStripeEvent(fake.sql, checkoutEvent("evt_check_late", T0));
+    expect(late.ok).toBe(true);
+    if (!late.ok) return;
+    expect(late.applied).toBe(false);
+    expect(late.note).toBe("stale_grant");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a delayed renewal invoice.paid after real deletion is ignored by the ordering guard", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    // The renewal invoice was created before the deletion but arrives after it.
+    const renewal = await applyStripeEvent(fake.sql, invoiceEvent("evt_invoice_late", T0 + 90));
+    expect(renewal.ok).toBe(true);
+    if (!renewal.ok) return;
+    expect(renewal.applied).toBe(false);
+    expect(renewal.note).toBe("stale_grant");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("an event created in the same second as the recorded deletion cannot re-grant (ties fail closed)", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0));
+
+    const tie = await applyStripeEvent(fake.sql, checkoutEvent("evt_tie", T0));
+    expect(tie.ok).toBe(true);
+    if (!tie.ok) return;
+    expect(tie.note).toBe("stale_grant");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("an id-less, email-only checkout grant cannot re-grant after a deletion matched by id", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    // Real deletion events carry no email: the row's email anchor is the
+    // matched account's, so even a grant without ids is guarded.
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const emailOnly = await applyStripeEvent(
+      fake.sql,
+      checkoutEvent("evt_email_only", T0 + 50, { customer: "", subscription: "" }),
+    );
+    expect(emailOnly.ok).toBe(true);
+    if (!emailOnly.ok) return;
+    expect(emailOnly.note).toBe("stale_grant");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("an older checkout event cannot re-grant after a deletion matched only by email", async () => {
+    fake.users.push(proUser());
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_check", T0));
+    expect(fake.users[0]?.is_pro).toBe(true);
+    await applyStripeEvent(
+      fake.sql,
+      deletionEvent("evt_del_no_ids", T0 + 100, {
+        id: "",
+        customer: "",
+        customer_email: "merchant@example.com",
+      }),
+    );
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const stale = await applyStripeEvent(fake.sql, checkoutEvent("evt_check_older", T0 + 50));
+    expect(stale.ok).toBe(true);
+    if (!stale.ok) return;
+    expect(stale.note).toBe("stale_grant");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("duplicate deliveries of a grant and of a deletion are no-ops", async () => {
+    fake.users.push(proUser());
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_dup", T0));
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    const grantAgain = await applyStripeEvent(fake.sql, checkoutEvent("evt_dup", T0));
+    expect(grantAgain.ok).toBe(true);
+    if (!grantAgain.ok) return;
+    expect(grantAgain.applied).toBe(false);
+    expect(grantAgain.note).toBe("duplicate");
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_dup", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+    const deletionAgain = await applyStripeEvent(fake.sql, deletionEvent("evt_del_dup", T0 + 100));
+    expect(deletionAgain.ok).toBe(true);
+    if (!deletionAgain.ok) return;
+    expect(deletionAgain.applied).toBe(false);
+    expect(deletionAgain.note).toBe("duplicate");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("stale grants are recorded, so even their redelivery is an idempotent no-op", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0 + 100));
+    const stale = await applyStripeEvent(fake.sql, checkoutEvent("evt_stale", T0 + 50));
+    if (!stale.ok) return;
+    expect(stale.note).toBe("stale_grant");
+
+    const redelivered = await applyStripeEvent(fake.sql, checkoutEvent("evt_stale", T0 + 50));
+    expect(redelivered.ok).toBe(true);
+    if (!redelivered.ok) return;
+    expect(redelivered.note).toBe("duplicate");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a paid, newer renewal invoice keeps Pro on an active subscription", async () => {
+    fake.users.push(proUser());
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_check", T0));
+    const renewal = await applyStripeEvent(fake.sql, invoiceEvent("evt_renewal", T0 + 2_592_000));
+    expect(renewal.ok).toBe(true);
+    if (!renewal.ok) return;
+    expect(renewal.applied).toBe(true);
+    expect(renewal.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+  });
+
+  test("cancel_at_period_end keeps Pro until the subscription actually ends", async () => {
+    fake.users.push(proUser());
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_check", T0));
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    const updated = await applyStripeEvent(fake.sql, {
+      id: "evt_cape",
+      created: T0 + 50,
+      type: "customer.subscription.updated",
+      data: {
+        object: {
+          object: "subscription",
+          id: "sub_reg_1",
+          customer: "cus_reg_1",
+          cancel_at_period_end: true,
+          status: "active",
+        },
+      },
+    });
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_period_end", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a late deletion for an older subscription cannot clear a newer resubscription", async () => {
+    fake.users.push(proUser());
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_resub", T0 + 200, { subscription: "sub_reg_2" }));
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    const lateDeletion = await applyStripeEvent(
+      fake.sql,
+      deletionEvent("evt_old_del", T0 + 100, { id: "sub_reg_1" }),
+    );
+    expect(lateDeletion.ok).toBe(true);
+    if (!lateDeletion.ok) return;
+    expect(lateDeletion.applied).toBe(false);
+    expect(lateDeletion.note).toBe("stale_deletion");
+    expect(fake.users[0]?.is_pro).toBe(true);
+  });
+
+  test("a checkout session that did not complete or was not paid grants nothing", async () => {
+    fake.users.push(proUser());
+    const unpaid = await applyStripeEvent(fake.sql, checkoutEvent("evt_unpaid", T0, { payment_status: "unpaid" }));
+    expect(unpaid.ok).toBe(true);
+    if (!unpaid.ok) return;
+    expect(unpaid.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const expired = await applyStripeEvent(
+      fake.sql,
+      checkoutEvent("evt_expired", T0, { status: "expired", payment_status: "paid" }),
+    );
+    expect(expired.ok).toBe(true);
+    if (!expired.ok) return;
+    expect(expired.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("an invoice that is not marked paid grants nothing", async () => {
+    fake.users.push(proUser());
+    const draft = await applyStripeEvent(fake.sql, invoiceEvent("evt_draft", T0, { status: "draft" }));
+    expect(draft.ok).toBe(true);
+    if (!draft.ok) return;
+    expect(draft.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.users[0]?.stripe_customer_id).toBeUndefined();
+    expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
   });
 });
