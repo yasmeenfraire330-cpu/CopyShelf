@@ -13,6 +13,14 @@ import {
 } from "~/lib/accounts/sessions";
 import type { AuthResult, PublicUser } from "~/lib/accounts/types";
 import { MESSAGES, signInUser, signUpUser } from "~/lib/accounts/users";
+import {
+  RESET_MESSAGES,
+  completePasswordResetUser,
+  requestPasswordResetUser,
+  verifyResetTokenUser,
+} from "~/lib/accounts/reset-flow";
+import { buildResetLink } from "~/lib/accounts/reset-tokens";
+import { sendPasswordResetEmail } from "~/lib/accounts/mail";
 
 /**
  * The account surface for the app: signUp, signIn, signOut and currentUser.
@@ -190,6 +198,122 @@ export const currentUser = createServerFn({ method: "GET" }).handler(
     return { signedIn: user !== null, user, accountsAvailable };
   },
 );
+
+// --- password reset ---------------------------------------------------------
+
+/**
+ * The visitor outcome for the two reset endpoints. The message is always
+ * renderable: no stack traces, no internal names, no hint about which addresses
+ * have accounts.
+ */
+export type ResetOutcome = {
+  ok: boolean;
+  code?: "invalid_input" | "invalid_token" | "unavailable" | "server_error";
+  message: string;
+};
+
+function coerceEmailInput(data: unknown): { email: string } {
+  const record = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  return { email: typeof record.email === "string" ? record.email : "" };
+}
+
+const resetUnavailable = (): ResetOutcome => ({
+  ok: false,
+  code: "unavailable",
+  message: MESSAGES.unavailable,
+});
+
+/**
+ * Step one: turn an email into a reset link. The visitor gets the same unified
+ * success whether or not the address has an account; when it does, the mail step
+ * runs through the single send function in mail.ts. If outbound mail is not
+ * configured (no RESEND_API_KEY yet), the failure is logged loudly — naming the
+ * missing secret and the link itself — and the response still looks identical to
+ * the visitor, exactly as it will once delivery is live.
+ */
+export const requestPasswordReset = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => coerceEmailInput(data))
+  .handler(async ({ data }): Promise<ResetOutcome> => {
+    if (!isDatabaseConfigured()) return resetUnavailable();
+
+    try {
+      await ensureSchema(db);
+    } catch (error) {
+      console.error("[copyshelf] password-reset request: schema unavailable", error);
+      return resetUnavailable();
+    }
+
+    const result = await requestPasswordResetUser(db, data);
+    if (!result.ok) return { ok: false, code: result.code, message: result.message };
+
+    if (result.reset) {
+      const link = buildResetLink(result.reset.token);
+      try {
+        await sendPasswordResetEmail({ to: result.email, resetLink: link });
+      } catch (error) {
+        console.error(
+          `[copyshelf] password-reset email NOT sent — outbound delivery is blocked on a mail secret (set ${"RESEND_API_KEY"} in Settings → Secrets). The link below is only in this server log:`,
+          error,
+        );
+        console.log(`[copyshelf] password-reset link (delivery pending): ${link}`);
+      }
+    }
+
+    return { ok: true, message: RESET_MESSAGES.emailSent };
+  });
+
+/**
+ * Whether the token in the URL still looks spendable — the reset page's
+ * load-time check, so a used/expired link shows its message right away instead
+ * of a password form. Never spends the token and never reveals an account.
+ */
+export const checkResetToken = createServerFn({ method: "GET" })
+  .inputValidator((data: unknown) => coerceTokenOnly(data))
+  .handler(async ({ data }): Promise<{ valid: boolean }> => {
+    if (!isDatabaseConfigured()) return { valid: false };
+    try {
+      await ensureSchema(db);
+    } catch (error) {
+      console.error("[copyshelf] reset-token check: schema unavailable", error);
+      return { valid: false };
+    }
+    return { valid: await verifyResetTokenUser(db, data.token) };
+  });
+
+function coerceTokenOnly(data: unknown): { token: string } {
+  const record = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  return { token: typeof record.token === "string" ? record.token : "" };
+}
+
+function coerceResetInput(data: unknown): { token: string; password: string } {
+  const record = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  return {
+    token: typeof record.token === "string" ? record.token : "",
+    password: typeof record.password === "string" ? record.password : "",
+  };
+}
+
+/**
+ * Step two: spend the emailed token and set the new password (argon2id, the
+ * signup hash). The account's sessions are deleted by the flow itself, so the
+ * visitor signs in fresh.
+ */
+export const performPasswordReset = createServerFn({ method: "POST" })
+  .inputValidator((data: unknown) => coerceResetInput(data))
+  .handler(async ({ data }): Promise<ResetOutcome> => {
+    if (!isDatabaseConfigured()) return resetUnavailable();
+
+    try {
+      await ensureSchema(db);
+    } catch (error) {
+      console.error("[copyshelf] password reset: schema unavailable", error);
+      return resetUnavailable();
+    }
+
+    const result = await completePasswordResetUser(db, data);
+    if (result.ok) return { ok: true, message: RESET_MESSAGES.resetDone };
+    return { ok: false, code: result.code, message: result.message };
+  });
 
 /** What the client may show in the generator's usage counter. */
 export type UsageState = {

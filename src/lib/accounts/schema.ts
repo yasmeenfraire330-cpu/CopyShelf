@@ -40,6 +40,18 @@ const STATEMENTS: string[] = [
    )`,
   `create index if not exists sessions_user_id_idx on sessions (user_id)`,
   `create index if not exists sessions_expires_at_idx on sessions (expires_at)`,
+  // Password-reset tokens: the same shape as sessions, but for the emailed link
+  // that changes a password. Only a SHA-256 hash of the emailed token is stored;
+  // a row is deleted in the same statement that spends it, and a new request
+  // removes any token still outstanding for the account (see reset-tokens.ts).
+  `create table if not exists password_resets (
+     token_hash text primary key,
+     user_id uuid not null references users (id) on delete cascade,
+     created_at timestamptz not null default now(),
+     expires_at timestamptz not null
+   )`,
+  `create index if not exists password_resets_user_id_idx on password_resets (user_id)`,
+  `create index if not exists password_resets_expires_at_idx on password_resets (expires_at)`,
   `create table if not exists generations (
      id uuid primary key default gen_random_uuid(),
      user_id uuid not null references users (id) on delete cascade,

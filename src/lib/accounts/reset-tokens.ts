@@ -1,0 +1,111 @@
+// Namespace import on purpose: this module is reachable from the client graph
+// through server-function modules, where node:crypto is externalised by the
+// bundler. A default import binds cleanly there; the functions here only ever
+// run server-side. See the matching note in sessions.ts.
+import crypto from "node:crypto";
+
+import type { Row, Sql } from "~/lib/accounts/types";
+import { toIso } from "~/lib/accounts/types";
+import { SITE_URL } from "~/lib/social";
+
+/**
+ * Password-reset tokens.
+ *
+ * Same shape as session tokens (see sessions.ts): the emailed link carries a
+ * random 32-byte base64url token, and the database stores only a SHA-256 hash of
+ * it — a dump of the password_resets table cannot be replayed as a reset. Tokens
+ * live 60 minutes, are single-use (the row is deleted in the same statement that
+ * reads it), and a fresh request deletes any token still outstanding for the
+ * account.
+ *
+ * Pure data access — no cookies, no mail, no server functions — so the flow can
+ * be exercised directly by the test suite. Mail lives in mail.ts; the
+ * cookie-free server wrappers in server.ts.
+ */
+
+/** How long an emailed reset link stays valid: 60 minutes. */
+export const RESET_TTL_MS = 60 * 60 * 1000;
+
+export function newResetToken(): string {
+  return crypto.randomBytes(32).toString("base64url");
+}
+
+/** Hash a reset token for storage. Only the hash ever reaches the database. */
+export function hashResetToken(token: string): string {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+/**
+ * The base every reset link is built on: the published site address.
+ *
+ * The reset page is only useful on the public site — a link into localhost or
+ * 127.0.0.1 (this machine) is dead on arrival for the merchant, which is exactly
+ * the bug the 2026-11-12 owner report flagged. SITE_URL is the single source of
+ * truth for the public address (see social.ts); there is deliberately no
+ * environment override, so nothing can re-point a production email at a loopback
+ * host. Tests that need a different base pass it to buildResetLink directly.
+ */
+export function resetLinkBase(): string {
+  return SITE_URL;
+}
+
+/** Build the emailed reset link. Always absolute, always on the published domain. */
+export function buildResetLink(token: string, base: string = resetLinkBase()): string {
+  return `${base.replace(/\/+$/, "")}/reset?token=${encodeURIComponent(token)}`;
+}
+
+export type CreatedResetToken = { token: string; expiresAt: string };
+
+/**
+ * Mint a reset token for an account, first deleting any token still outstanding
+ * for that user — "send me another email" invalidates the earlier link.
+ */
+export async function createResetToken(
+  db: Sql,
+  userId: string,
+  now: number = Date.now(),
+): Promise<CreatedResetToken> {
+  await db`
+    delete from password_resets where user_id = ${userId}
+  `;
+
+  const token = newResetToken();
+  const expiresAt = new Date(now + RESET_TTL_MS);
+  await db`
+    insert into password_resets (token_hash, user_id, created_at, expires_at)
+    values (${hashResetToken(token)}, ${userId}, ${new Date(now).toISOString()}::timestamptz, ${expiresAt.toISOString()}::timestamptz)
+  `;
+
+  return { token, expiresAt: expiresAt.toISOString() };
+}
+
+export type ConsumedResetToken = { ok: true; userId: string } | { ok: false };
+
+/**
+ * Spend a reset token.
+ *
+ * Single use by construction: the row is deleted in the same statement that
+ * reads it, so a second attempt — or two concurrent ones — finds nothing. A row
+ * past its expiry is also gone after this call and reported invalid, so expired
+ * links never linger half-dead in the table.
+ */
+export async function consumeResetToken(
+  db: Sql,
+  token: string | null | undefined,
+  now: number = Date.now(),
+): Promise<ConsumedResetToken> {
+  if (!token) return { ok: false };
+
+  const rows = await db<Row>`
+    delete from password_resets
+    where token_hash = ${hashResetToken(token)}
+    returning user_id, expires_at
+  `;
+  const row = rows[0];
+  if (!row) return { ok: false };
+
+  const expiresAt = new Date(toIso(row.expires_at)).getTime();
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return { ok: false };
+
+  return { ok: true, userId: String(row.user_id) };
+}

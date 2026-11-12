@@ -103,6 +103,16 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
               At least 8 characters. We never see or store the password itself — only a salted hash.
             </p>
           )}
+          {!isSignup && (
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              <a
+                href="/forgot-password"
+                className="font-semibold text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-300"
+              >
+                Forgot your password?
+              </a>
+            </p>
+          )}
         </div>
 
         {error && (

@@ -33,6 +33,7 @@ export class FakeDb {
   sessions: Row[] = [];
   generations: Row[] = [];
   stripeEvents: Row[] = [];
+  passwordResets: Row[] = [];
   /** Every statement text that reached the fake, in order (for "no query ran" assertions). */
   statements: string[] = [];
   /** When set, any matching statement throws — used to simulate storage failures. */
@@ -252,6 +253,57 @@ export class FakeDb {
       const now = asTime(values[0]);
       const removed = this.sessions.filter((row) => asTime(row.expires_at) <= now);
       this.sessions = this.sessions.filter((row) => asTime(row.expires_at) > now);
+      return removed.map((row) => ({ token_hash: row.token_hash }));
+    }
+
+    // --- password_resets (emailed reset tokens) ----------------------------
+    if (text.startsWith("delete from password_resets where user_id = ?")) {
+      const userId = String(values[0]);
+      const removed = this.passwordResets.filter((row) => row.user_id === userId);
+      this.passwordResets = this.passwordResets.filter((row) => row.user_id !== userId);
+      return removed.map((row) => ({ token_hash: row.token_hash }));
+    }
+
+    if (text.startsWith("insert into password_resets")) {
+      const [tokenHash, userId, createdAt, expiresAt] = values;
+      if (!this.users.some((user) => user.id === userId)) {
+        throw new Error("insert or update on table password_resets violates foreign key constraint");
+      }
+      this.passwordResets.push({
+        token_hash: String(tokenHash),
+        user_id: String(userId),
+        created_at: String(createdAt),
+        expires_at: String(expiresAt),
+      });
+      return [];
+    }
+
+    if (text.startsWith("delete from password_resets where token_hash = ?")) {
+      const tokenHash = String(values[0]);
+      const removed = this.passwordResets.filter((row) => row.token_hash === tokenHash);
+      this.passwordResets = this.passwordResets.filter((row) => row.token_hash !== tokenHash);
+      return removed.map((row) => ({ user_id: row.user_id, expires_at: row.expires_at }));
+    }
+
+    if (text.startsWith("select user_id, expires_at from password_resets where token_hash = ?")) {
+      const tokenHash = String(values[0]);
+      const row = this.passwordResets.find((candidate) => candidate.token_hash === tokenHash);
+      return row ? [{ user_id: row.user_id, expires_at: row.expires_at }] : [];
+    }
+
+    if (text.startsWith("update users set password_hash = ? where id = ?")) {
+      const passwordHash = String(values[0]);
+      const userId = String(values[1]);
+      const user = this.users.find((candidate) => candidate.id === userId);
+      if (!user) return [];
+      user.password_hash = passwordHash;
+      return [{ id: user.id }];
+    }
+
+    if (text.startsWith("delete from sessions where user_id = ?")) {
+      const userId = String(values[0]);
+      const removed = this.sessions.filter((row) => row.user_id === userId);
+      this.sessions = this.sessions.filter((row) => row.user_id !== userId);
       return removed.map((row) => ({ token_hash: row.token_hash }));
     }
 
