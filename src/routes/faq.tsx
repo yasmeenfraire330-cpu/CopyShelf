@@ -312,20 +312,6 @@ function FaqPage() {
               Discover more AI tools at FutureTools ↗
             </a>
           </nav>
-          <div className="mt-5 flex items-center">
-            <a
-              href="https://startupbase.io/products/copyshelf?utm_source=startupbase&utm_medium=badge&utm_campaign=featured-badge-neutral"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <img
-                src="https://statics.startupbase.io/site/badges/featured-on-sb-neutral.svg"
-                alt="Featured on StartupBase"
-                height={55}
-                style={{ height: "55px", width: "auto" }}
-              />
-            </a>
-          </div>
         </div>
       </footer>
     </div>
