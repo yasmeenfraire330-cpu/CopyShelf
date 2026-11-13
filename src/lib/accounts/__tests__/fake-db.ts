@@ -61,6 +61,34 @@ export class FakeDb {
     if (text.startsWith("create ") || text.startsWith("alter ")) return [];
 
     // --- users -------------------------------------------------------------
+    if (
+      text.startsWith(
+        "insert into users (email, password_hash, is_pro, stripe_customer_id, stripe_subscription_id)",
+      )
+    ) {
+      // Checkout provisioning (provisioning.ts): one statement that inserts the
+      // Pro account with the event's Stripe ids and reports a lost race as an
+      // empty result — `on conflict (lower(email)) do nothing`.
+      const email = String(values[0]);
+      const passwordHash = String(values[1]);
+      const customerId = values[2] == null ? null : String(values[2]);
+      const subscriptionId = values[3] == null ? null : String(values[3]);
+      if (this.users.some((user) => String(user.email).toLowerCase() === email.toLowerCase())) {
+        return [];
+      }
+      const row: Row = {
+        id: this.id(),
+        email,
+        password_hash: passwordHash,
+        is_pro: true,
+        stripe_customer_id: customerId,
+        stripe_subscription_id: subscriptionId,
+        created_at: new Date().toISOString(),
+      };
+      this.users.push(row);
+      return [{ id: row.id }];
+    }
+
     if (text.startsWith("insert into users")) {
       const email = String(values[0]);
       const passwordHash = String(values[1]);

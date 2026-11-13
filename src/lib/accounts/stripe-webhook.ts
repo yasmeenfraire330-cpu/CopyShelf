@@ -3,6 +3,8 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Row, Sql } from "./types";
 import { isValidEmail, normalizeEmail } from "./users";
 import { ensureSchema } from "./schema";
+import { provisionProAccount, type ProvisionResult } from "./provisioning";
+import { sendClaimAccountEmail } from "./mail";
 
 /**
  * Stripe webhook for CopyShelf Pro: turns Stripe's word into the `is_pro` flag.
@@ -129,8 +131,19 @@ export type StripeEventResult =
       applied: boolean;
       matched: number;
       note?: "duplicate" | "stale_grant" | "stale_deletion";
+      /** Present only when the grant provisioned a brand-new Pro account. */
+      provisioned?: true;
+      claimEmail?: string;
+      claimLink?: string;
     }
   | { ok: false; reason: string };
+
+/**
+ * Sends the claim email for an account the webhook just provisioned. Injected
+ * so tests can record sends without any network; the default is the real
+ * sender in mail.ts.
+ */
+export type ClaimMailer = (args: { to: string; claimLink: string }) => Promise<void>;
 
 /** The event type that ends a subscription. No grant survives it. */
 const DELETION_EVENT_TYPE = "customer.subscription.deleted";
@@ -356,9 +369,21 @@ async function recordStripeEvent(
  * delivery can never re-grant Pro after a cancellation — or clear a newer
  * grant after a resubscription.
  *
+ * A grant that matches no account provisions one on the spot (see
+ * provisioning.ts): the paying email becomes a Pro account immediately, with
+ * the event's Stripe ids stored, and a single-use claim email goes out so the
+ * buyer can set their password. The send is contained — a mail failure logs
+ * loudly but the webhook still succeeds, because the account exists and is Pro
+ * regardless. The event is recorded after provisioning, so a redelivery is a
+ * plain duplicate: one account, one email.
+ *
  * A gap that still matches nothing is reported to the server log by the caller.
  */
-export async function applyStripeEvent(db: Sql, event: unknown): Promise<StripeEventResult> {
+export async function applyStripeEvent(
+  db: Sql,
+  event: unknown,
+  sendClaimEmail: ClaimMailer = sendClaimAccountEmail,
+): Promise<StripeEventResult> {
   const shape = (event && typeof event === "object" ? event : {}) as StripeEventShape;
   const type = typeof shape.type === "string" ? shape.type : "";
   const data = shape.data as { object?: unknown } | undefined;
@@ -384,15 +409,107 @@ export async function applyStripeEvent(db: Sql, event: unknown): Promise<StripeE
   if (type === DELETION_EVENT_TYPE) {
     return applyDeletionEvent(db, object, eventId, created);
   }
-  return applyGrantEvent(db, type, object, eventId, created);
+  return applyGrantEvent(db, type, object, eventId, created, sendClaimEmail);
+}
+
+/**
+ * The grant-side Pro update, shared by the account-exists paths and the
+ * fall-through after a lost provisioning race. Records the event's ids with
+ * `coalesce` so a partial event never wipes what is already stored.
+ */
+async function grantProByEmail(
+  db: Sql,
+  email: string,
+  customerId: string,
+  subscriptionId: string,
+): Promise<Row[]> {
+  return db<Row>`
+    update users
+    set is_pro = true,
+        stripe_customer_id = coalesce(${customerId || null}, stripe_customer_id),
+        stripe_subscription_id = coalesce(${subscriptionId || null}, stripe_subscription_id)
+    where lower(email) = ${email}
+    returning id
+  `;
+}
+
+/**
+ * The no-account branch of a confirmed payment grant: create the Pro account
+ * for the paying email and hand the claim link to the mailer.
+ *
+ * Containment rules (the webhook never breaks here):
+ *   - account creation failed → loud log, today's no-match outcome (the event
+ *     is NOT recorded, so Stripe's redelivery — or a human resend — can still
+ *     provision the buyer later);
+ *   - the account appeared while we worked (a concurrent sign-up, or a
+ *     concurrent provisioning of the same event) → grant it through the
+ *     ordinary account-exists path, no duplicate row, no second email;
+ *   - the claim email failed → loud log with the link, webhook still succeeds:
+ *     the account exists and is Pro, and the buyer can always reach it via
+ *     forgot-password.
+ *
+ * Only a fully provisioned outcome records the event: one event, one account,
+ * one email — a redelivery is then a plain duplicate.
+ */
+async function provisionOnGrant(
+  db: Sql,
+  args: {
+    anchors: EventAnchors;
+    eventId: string;
+    type: string;
+    created: number | null;
+    sendClaimEmail: ClaimMailer;
+  },
+): Promise<StripeEventResult> {
+  const { anchors, eventId, type, created, sendClaimEmail } = args;
+
+  let outcome: ProvisionResult;
+  try {
+    outcome = await provisionProAccount(db, {
+      email: anchors.email,
+      customerId: anchors.customerId,
+      subscriptionId: anchors.subscriptionId,
+    });
+  } catch (error) {
+    console.error(
+      `[copyshelf] Stripe webhook could not provision an account for the paying email — the event stays unrecorded so a redelivery can still provision it.`,
+      error,
+    );
+    return { ok: true, applied: true, matched: 0 };
+  }
+
+  if (!outcome.created) {
+    const granted = await grantProByEmail(db, anchors.email, anchors.customerId, anchors.subscriptionId);
+    if (granted.length > 0) await recordStripeEvent(db, eventId, type, anchors, created);
+    return { ok: true, applied: true, matched: granted.length };
+  }
+
+  try {
+    await sendClaimEmail({ to: anchors.email, claimLink: outcome.claimLink });
+  } catch (error) {
+    console.error(
+      `[copyshelf] Stripe webhook provisioned ${anchors.email} as Pro but the claim email was NOT sent — the account exists and is Pro regardless; the buyer can also reach it via forgot-password.`,
+      error,
+    );
+    console.log(`[copyshelf] claim link (delivery pending): ${outcome.claimLink}`);
+  }
+
+  await recordStripeEvent(db, eventId, type, anchors, created);
+  return {
+    ok: true,
+    applied: true,
+    matched: 1,
+    provisioned: true,
+    claimEmail: anchors.email,
+    claimLink: outcome.claimLink,
+  };
 }
 
 /**
  * The grant paths (checkout + subscription invoices). Guards first, then the
- * same flag-and-record updates as before. A grant that matches no account is
- * deliberately NOT recorded: Stripe (or a human) resending it later can still
- * grant Pro once the account exists — the ordering guard, not the event log,
- * is what protects a cancellation in the meantime.
+ * same flag-and-record updates as before. A grant that matches no account
+ * provisions one (provisionOnGrant above) — that branch is what turns a
+ * confirmed payment into a usable account for a buyer who never signed up.
  */
 async function applyGrantEvent(
   db: Sql,
@@ -400,6 +517,7 @@ async function applyGrantEvent(
   object: Record<string, unknown>,
   eventId: string,
   created: number | null,
+  sendClaimEmail: ClaimMailer,
 ): Promise<StripeEventResult> {
   if (type === "checkout.session.completed") {
     // Only a completed, paid session buys Pro. The fields are absent on some
@@ -426,18 +544,12 @@ async function applyGrantEvent(
       await recordStripeEvent(db, eventId, type, anchors, created);
       return { ok: true, applied: false, matched: 0, note: "stale_grant" };
     }
-    // Record the ids alongside the flag. `coalesce` keeps a value already stored
-    // when this event does not carry one (e.g. a non-subscription checkout has no
-    // `subscription`), so a partial event never wipes what we already know.
-    const rows = await db<Row>`
-      update users
-      set is_pro = true,
-          stripe_customer_id = coalesce(${anchors.customerId || null}, stripe_customer_id),
-          stripe_subscription_id = coalesce(${anchors.subscriptionId || null}, stripe_subscription_id)
-      where lower(email) = ${anchors.email}
-      returning id
-    `;
-    if (rows.length > 0) await recordStripeEvent(db, eventId, type, anchors, created);
+    const rows = await grantProByEmail(db, anchors.email, anchors.customerId, anchors.subscriptionId);
+    if (rows.length === 0) {
+      // Nobody to grant: pay first, sign up later — provision the account.
+      return provisionOnGrant(db, { anchors, eventId, type, created, sendClaimEmail });
+    }
+    await recordStripeEvent(db, eventId, type, anchors, created);
     return { ok: true, applied: true, matched: rows.length };
   }
 
@@ -468,17 +580,13 @@ async function applyGrantEvent(
     await recordStripeEvent(db, eventId, type, anchors, created);
     return { ok: true, applied: false, matched: 0, note: "stale_grant" };
   }
-  // Same update as the checkout path: flag Pro and record the ids, with
-  // `coalesce` so a partial event never wipes what we already know.
-  const rows = await db<Row>`
-    update users
-    set is_pro = true,
-        stripe_customer_id = coalesce(${anchors.customerId || null}, stripe_customer_id),
-        stripe_subscription_id = coalesce(${anchors.subscriptionId || null}, stripe_subscription_id)
-    where lower(email) = ${anchors.email}
-    returning id
-  `;
-  if (rows.length > 0) await recordStripeEvent(db, eventId, type, anchors, created);
+  const rows = await grantProByEmail(db, anchors.email, anchors.customerId, anchors.subscriptionId);
+  if (rows.length === 0) {
+    // Same no-account branch as the checkout path: a missed checkout event
+    // must not cost the buyer their Pro, either.
+    return provisionOnGrant(db, { anchors, eventId, type, created, sendClaimEmail });
+  }
+  await recordStripeEvent(db, eventId, type, anchors, created);
   return { ok: true, applied: true, matched: rows.length };
 }
 
@@ -649,6 +757,10 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
     } else if (result.ok && result.note === "stale_deletion") {
       console.warn(
         `[copyshelf] Stripe webhook ignored a stale deletion: a recorded grant is newer than the event, so it cannot clear Pro.`,
+      );
+    } else if (result.ok && result.provisioned) {
+      console.log(
+        `[copyshelf] Stripe webhook provisioned a new Pro account for ${result.claimEmail ?? "(paying email)"} — no account existed for the confirmed payment; a single-use claim email (24h) was sent.`,
       );
     } else if (result.applied) {
       console.log(

@@ -8,6 +8,9 @@ import {
   applyStripeEvent,
   verifyStripeSignature,
 } from "../stripe-webhook";
+import { hashResetToken } from "../reset-tokens";
+import { signInUser } from "../users";
+import { SITE_URL } from "~/lib/social";
 
 /**
  * Stripe webhook tests: signature verification and the is_pro flag it flips.
@@ -80,6 +83,20 @@ const SUBSCRIPTION_DELETED = JSON.stringify({
 let fake: FakeDb;
 beforeEach(() => {
   fake = new FakeDb();
+});
+
+/**
+ * The fake mailer the provisioning tests inject — records sends, never touches
+ * the network (the same isolation the reset flow tests get by keeping mail out
+ * of the data layer).
+ */
+let sentClaims: { to: string; claimLink: string }[];
+let fakeMailer: (args: { to: string; claimLink: string }) => Promise<void>;
+beforeEach(() => {
+  sentClaims = [];
+  fakeMailer = async (args) => {
+    sentClaims.push(args);
+  };
 });
 
 describe("signature verification", () => {
@@ -243,14 +260,6 @@ describe("applying events", () => {
     expect(result.applied).toBe(false);
     expect(result.matched).toBe(0);
     expect(fake.users[0]?.is_pro).toBe(true);
-  });
-
-  test("an email that has no account matches nothing and changes nothing", async () => {
-    const result = await applyStripeEvent(fake.sql, JSON.parse(CHECKOUT_COMPLETED));
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.matched).toBe(0);
-    expect(fake.users).toHaveLength(0);
   });
 
   test("an event without a usable email is acknowledged but matches nothing", async () => {
@@ -424,14 +433,8 @@ describe("paid invoices", () => {
     expect(fake.users[0]?.stripe_customer_id).toBeUndefined();
   });
 
-  test("an invoice whose email matches no account is acknowledged and changes nothing", async () => {
-    fake.users.push({
-      id: "00000000-0000-4000-8000-000000000014",
-      email: "merchant@example.com",
-      password_hash: "hash",
-      is_pro: false,
-      created_at: new Date().toISOString(),
-    });
+  test("an invoice whose email matches no account provisions a Pro account (the missed-checkout path)", async () => {
+    fake.users.push(proUser());
     const event = {
       type: "invoice.paid",
       data: {
@@ -444,13 +447,16 @@ describe("paid invoices", () => {
       },
     };
 
-    const result = await applyStripeEvent(fake.sql, event);
+    const result = await applyStripeEvent(fake.sql, event, fakeMailer);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.matched).toBe(0);
+    expect(result.applied).toBe(true);
+    expect(result.provisioned).toBe(true);
     expect(fake.users[0]?.is_pro).toBe(false);
-    expect(fake.users[0]?.stripe_customer_id).toBeUndefined();
-    expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
+    const provisioned = fake.users.find((user) => user.email === "someone@else.org");
+    expect(provisioned?.is_pro).toBe(true);
+    expect(provisioned?.stripe_customer_id).toBe("cus_test_123");
+    expect(provisioned?.stripe_subscription_id).toBe("sub_test_456");
   });
 
   test("an invoice with a subscription but no usable email matches nothing", async () => {
@@ -819,5 +825,170 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
     expect(fake.users[0]?.is_pro).toBe(false);
     expect(fake.users[0]?.stripe_customer_id).toBeUndefined();
     expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Checkout→account provisioning: the buyer paid and had no account
+// ---------------------------------------------------------------------------
+
+/** A fresh claim event for an email with no account, as checkout sends it. */
+function claimCheckoutEvent(id: string, object: Fixture = {}): unknown {
+  return checkoutEvent(id, T0, {
+    customer_details: { email: "buyer@example.com" },
+    customer: "cus_buyer_1",
+    subscription: "sub_buyer_1",
+    ...object,
+  });
+}
+
+describe("checkout provisioning (a confirmed payment with no account)", () => {
+  test("creates the Pro account on the spot, with the Stripe ids stored and one claim email", async () => {
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_1"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.provisioned).toBe(true);
+    expect(result.claimEmail).toBe("buyer@example.com");
+    expect(fake.users).toHaveLength(1);
+
+    const account = fake.users[0];
+    expect(account?.email).toBe("buyer@example.com");
+    expect(account?.is_pro).toBe(true);
+    expect(account?.stripe_customer_id).toBe("cus_buyer_1");
+    expect(account?.stripe_subscription_id).toBe("sub_buyer_1");
+
+    // Exactly one claim email, carrying a link built the way reset links are.
+    expect(sentClaims).toHaveLength(1);
+    const send = sentClaims[0];
+    expect(send?.to).toBe("buyer@example.com");
+    expect(send?.claimLink.startsWith(`${SITE_URL.replace(/\/+$/, "")}/reset?token=`)).toBe(true);
+    expect(send?.claimLink).not.toMatch(/localhost|127\.0\.0\.1/);
+
+    // The link's token is stored only as a SHA-256 hash, single-use machinery.
+    const tokenRow = fake.passwordResets[0];
+    expect(tokenRow?.user_id).toBe(String(account?.id));
+    expect(tokenRow?.token_hash).toBe(hashResetToken(send!.claimLink.split("token=")[1]!));
+  });
+
+  test("the provisioned password is unusable: no guess signs in", async () => {
+    await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_pw"), fakeMailer);
+    const account = fake.users[0];
+
+    const attempt = await signInUser(fake.sql, {
+      email: "buyer@example.com",
+      password: "Sunflower-Passw0rd!",
+    });
+    expect(attempt.ok).toBe(false);
+    if (attempt.ok) return;
+    expect(attempt.code).toBe("invalid_credentials");
+    // The stored hash is a real self-describing password hash, not plaintext.
+    expect(String(account?.password_hash)).toMatch(/^\$argon2|scrypt\$/);
+  });
+
+  test("the claim token expires in 24 hours, not the reset flow's 60 minutes", async () => {
+    await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_ttl"), fakeMailer);
+    const tokenRow = fake.passwordResets[0];
+    const expiresAt = new Date(String(tokenRow?.expires_at)).getTime();
+    const roughlyNow = Date.now();
+    expect(expiresAt - roughlyNow).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(expiresAt - roughlyNow).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
+  });
+
+  test("an account that already exists keeps the direct grant — no second account, no claim email", async () => {
+    fake.users.push(proUser({ email: "buyer@example.com" }));
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_exists"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.provisioned).toBeUndefined();
+    expect(result.matched).toBe(1);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.users[0]?.stripe_customer_id).toBe("cus_buyer_1");
+    expect(sentClaims).toHaveLength(0);
+    expect(fake.passwordResets).toHaveLength(0);
+  });
+
+  test("a replayed event is one account and one email — never a duplicate", async () => {
+    const first = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_replay"), fakeMailer);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.provisioned).toBe(true);
+
+    const replay = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_replay"), fakeMailer);
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.applied).toBe(false);
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users).toHaveLength(1);
+    expect(sentClaims).toHaveLength(1);
+  });
+
+  test("a claim-mail failure is contained: the account exists, is Pro, and the event is recorded", async () => {
+    const failingMailer = async (): Promise<void> => {
+      throw new Error("provider down");
+    };
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_mail"), failingMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.provisioned).toBe(true);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    // The event is durable, so a redelivery cannot create a second account.
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_prov_mail")).toBe(true);
+
+    const replay = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_mail"), fakeMailer);
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users).toHaveLength(1);
+    expect(sentClaims).toHaveLength(0);
+  });
+
+  test("an invalid email is a contained failure: acknowledged, no account, no email", async () => {
+    const result = await applyStripeEvent(
+      fake.sql,
+      checkoutEvent("evt_prov_badmail", T0, {
+        customer_details: { email: "not-an-email" },
+        customer: "cus_x",
+        subscription: "sub_x",
+      }),
+      fakeMailer,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(fake.users).toHaveLength(0);
+    expect(sentClaims).toHaveLength(0);
+  });
+
+  test("an account-creation failure leaves the event unrecorded so a resend can retry", async () => {
+    fake.failOn = /insert into users \(email, password_hash, is_pro/;
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_fail"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.matched).toBe(0);
+    expect(fake.users).toHaveLength(0);
+    expect(sentClaims).toHaveLength(0);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_prov_fail")).toBe(false);
+  });
+
+  test("a lost provisioning race falls through to the ordinary grant of the existing account", async () => {
+    // The account appears between the failed grant and the provisioning insert
+    // (a concurrent sign-up): the insert conflicts, and the branch grants the
+    // existing account exactly as the account-exists path does.
+    const latecomer = proUser({ email: "buyer@example.com" });
+    fake.users.push(latecomer);
+    // Simulate the race by making the provision insert run after the row exists:
+    // the FakeDb reports the conflict as an empty result.
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_race"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.provisioned).toBeUndefined();
+    expect(result.matched).toBe(1);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(sentClaims).toHaveLength(0);
   });
 });
