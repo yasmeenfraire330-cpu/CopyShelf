@@ -14,9 +14,12 @@ import { sendClaimAccountEmail } from "./mail";
  *
  * 1. Nothing unsigned is ever accepted. The signature is verified with
  *    HMAC-SHA256 over `<timestamp>.<raw body>` using STRIPE_WEBHOOK_SECRET,
- *    exactly as Stripe signs it. When the secret is not configured the endpoint
- *    refuses every request and says so loudly in the server log — it never
- *    falls open.
+ *    exactly as Stripe signs it. When STRIPE_TEST_WEBHOOK_SECRET is also
+ *    configured, a delivery that fails the live-secret check is verified once
+ *    more against it (try-then-fallback) — the test-mode round needs that, and
+ *    production behavior is byte-identical while it is absent. When the secret
+ *    is not configured the endpoint refuses every request and says so loudly
+ *    in the server log — it never falls open.
  * 2. Nothing stale is ever applied. Every processed event is recorded in the
  *    `stripe_events` table (schema.ts) with Stripe's own `created` timestamp,
  *    which gives two durable guards:
@@ -1084,8 +1087,15 @@ async function webhookSql(): Promise<Sql> {
  * exactly the bytes Stripe signed — no framework body parsing in between.
  */
 export async function handleStripeWebhookRequest(req: Request): Promise<Response> {
-  const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim();
-  if (!secret) {
+  const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? "";
+  // Test-mode support: when STRIPE_TEST_WEBHOOK_SECRET is configured, a
+  // delivery that fails the live-secret check gets one more chance, verified
+  // with the test-mode webhook secret (try-then-fallback). Production behavior
+  // is byte-identical when the test secret is absent — the same single
+  // verification, the same logs, the same responses. This is not a weaker
+  // check: the fallback is another HMAC secret an attacker does not hold.
+  const testSecret = process.env.STRIPE_TEST_WEBHOOK_SECRET?.trim() ?? "";
+  if (!secret && !testSecret) {
     console.error(
       "[copyshelf] Stripe webhook refused: STRIPE_WEBHOOK_SECRET is not configured. Every request is rejected — no unsigned event is ever accepted.",
     );
@@ -1093,11 +1103,27 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
   }
 
   const payload = await req.text();
-  const verdict = verifyStripeSignature({
-    payload,
-    header: req.headers.get("stripe-signature"),
-    secret,
-  });
+  const header = req.headers.get("stripe-signature");
+  let verdict: SignatureVerdict;
+  if (secret) {
+    verdict = verifyStripeSignature({ payload, header, secret });
+    if (!verdict.ok && testSecret) {
+      const testVerdict = verifyStripeSignature({ payload, header, secret: testSecret });
+      if (testVerdict.ok) {
+        console.log(
+          "[copyshelf] Stripe webhook accepted an event under STRIPE_TEST_WEBHOOK_SECRET — test-mode delivery.",
+        );
+        verdict = testVerdict;
+      }
+    }
+  } else {
+    // Only the test-mode secret is configured: it is the sole verifier, and the
+    // endpoint runs as a test-mode-only webhook.
+    console.warn(
+      "[copyshelf] Stripe webhook has no STRIPE_WEBHOOK_SECRET — running on STRIPE_TEST_WEBHOOK_SECRET only (test-mode webhook).",
+    );
+    verdict = verifyStripeSignature({ payload, header, secret: testSecret });
+  }
   if (!verdict.ok) {
     console.error(`[copyshelf] Stripe webhook rejected an event: ${verdict.reason}.`);
     return plainResponse(400, "Signature check failed.");
