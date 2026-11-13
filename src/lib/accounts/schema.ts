@@ -89,6 +89,13 @@ const STATEMENTS: string[] = [
   // spray cap; success rows are the audit trail and their write is what clears
   // an email's failure streak. Rows older than 24h are pruned on every write,
   // so the table stays small without a scheduled job.
+  //
+  // `kind` separates the species of row inside the one shared attempt log:
+  // 'signin' (the default, covering sign-in and sign-up guard rows) and
+  // 'reset' (password-reset requests recorded by reset-guard.ts, written with
+  // success=true so no login-guard counter — which only counts
+  // success=false — can ever see them). The column exists so reset counters
+  // count reset rows only, never a sign-in success row.
   `create table if not exists login_attempts (
      id bigserial primary key,
      email text not null,
@@ -96,6 +103,11 @@ const STATEMENTS: string[] = [
      success boolean not null default false,
      attempted_at timestamptz not null default now()
    )`,
+  // Adds the row-species tag to a login_attempts table created before it
+  // existed; a no-op when the column is already there. Existing rows (and every
+  // row the login guard writes, which names its columns explicitly) default to
+  // 'signin', so the login guard's behaviour is unchanged.
+  `alter table login_attempts add column if not exists kind text not null default 'signin'`,
   `create index if not exists login_attempts_email_time_idx on login_attempts (email, attempted_at)`,
   `create index if not exists login_attempts_ip_time_idx on login_attempts (ip, attempted_at)`,
   `create index if not exists login_attempts_attempted_idx on login_attempts (attempted_at)`,

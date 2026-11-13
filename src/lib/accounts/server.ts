@@ -28,6 +28,10 @@ import {
   recordSignInAttempt,
   recordSignupFailure,
 } from "~/lib/accounts/login-guard";
+import {
+  checkResetRequestAllowed,
+  recordResetRequest,
+} from "~/lib/accounts/reset-guard";
 
 /**
  * The account surface for the app: signUp, signIn, signOut and currentUser.
@@ -284,6 +288,15 @@ const resetUnavailable = (): ResetOutcome => ({
  * configured (no RESEND_API_KEY yet), the failure is logged loudly — naming the
  * missing secret and the link itself — and the response still looks identical to
  * the visitor, exactly as it will once delivery is live.
+ *
+ * The request itself is throttled (audit B3) by the reset guard, which counts
+ * recorded requests per email and per IP over the shared login_attempts table.
+ * A tripped cap changes nothing the visitor can observe: the answer is the very
+ * same unified success message, and nothing runs behind it — no token, no mail,
+ * no lookup. Naming the limit or the address would tell an attacker something
+ * the unified response never does, so the refusal is silent by design and the
+ * guard's own warn line is the only trace. Refused requests are recorded
+ * nowhere, so hammering cannot extend a lockout.
  */
 export const requestPasswordReset = createServerFn({ method: "POST" })
   .inputValidator((data: unknown) => coerceEmailInput(data))
@@ -297,8 +310,18 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
       return resetUnavailable();
     }
 
+    const ip = await callerIp();
+    const guard = await checkResetRequestAllowed(db, { email: data.email, ip });
+    if (!guard.allowed) {
+      console.warn(
+        `[copyshelf] password-reset request refused by reset guard (scope=${guard.scope}, wait=${String(guard.retryAfterMinutes)}m)`,
+      );
+      return { ok: true, message: RESET_MESSAGES.emailSent };
+    }
+
     const result = await requestPasswordResetUser(db, data);
     if (!result.ok) return { ok: false, code: result.code, message: result.message };
+    await recordResetRequest(db, { email: result.email, ip });
 
     if (result.reset) {
       const link = buildResetLink(result.reset.token);
