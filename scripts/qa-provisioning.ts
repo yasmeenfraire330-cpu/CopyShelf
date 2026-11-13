@@ -19,6 +19,12 @@ import { applyStripeEvent } from "../src/lib/accounts/stripe-webhook";
 import { sendClaimAccountEmail } from "../src/lib/accounts/mail";
 import type { Row, Sql } from "../src/lib/accounts/types";
 
+// Test-mode notice: STRIPE_TEST_SECRET_KEY (sk_test_…) present means the Stripe
+// test-mode round; this script makes no Stripe API calls either way.
+if ((process.env.STRIPE_TEST_SECRET_KEY ?? "").startsWith("sk_test_")) {
+  console.log("mode: Stripe TEST key present (STRIPE_TEST_SECRET_KEY) — noted; this script makes no Stripe API calls.");
+}
+
 const db = sql() as unknown as Sql;
 
 const [command, emailRaw, customerIdArg, subscriptionIdArg] = process.argv.slice(2);

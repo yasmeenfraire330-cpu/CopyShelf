@@ -6,16 +6,32 @@
  * 3. Signs + delivers customer.subscription.deleted, verifies is_pro=false.
  * 4. Deletes the QA account.
  * Never prints the secret.
+ *
+ * Test-mode round: when STRIPE_TEST_SECRET_KEY (sk_test_…) is present in the
+ * environment, the script runs against TEST MODE instead — it signs with
+ * STRIPE_TEST_WEBHOOK_SECRET and delivers to the dev endpoint, exercising the
+ * webhook's try-then-fallback branch. Only test-mode objects are used. The
+ * live round (no test key in env) runs exactly as before.
  */
 // Module marker: this script runs under Bun (which accepts top-level await in
 // ESM), and marking it a module also keeps `tsc --noEmit` clean about it.
 export {};
-const SECRET = process.env.STRIPE_WEBHOOK_SECRET ?? "";
+const TEST_MODE = (process.env.STRIPE_TEST_SECRET_KEY ?? "").startsWith("sk_test_");
+const SECRET = (
+  TEST_MODE ? process.env.STRIPE_TEST_WEBHOOK_SECRET : process.env.STRIPE_WEBHOOK_SECRET
+) ?? "";
 if (!SECRET.startsWith("whsec_")) {
-  console.error("FAIL: STRIPE_WEBHOOK_SECRET missing/invalid in env");
+  console.error(
+    TEST_MODE
+      ? "FAIL: STRIPE_TEST_SECRET_KEY is set (test mode) but STRIPE_TEST_WEBHOOK_SECRET is missing/invalid in env"
+      : "FAIL: STRIPE_WEBHOOK_SECRET missing/invalid in env",
+  );
   process.exit(1);
 }
-const WEBHOOK_URL = "https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/api/stripe/webhook";
+console.log(TEST_MODE ? "mode: TEST (STRIPE_TEST_SECRET_KEY present; signing with STRIPE_TEST_WEBHOOK_SECRET)" : "mode: live");
+const WEBHOOK_URL = TEST_MODE
+  ? "https://3e1ea26d4e607bfcfda390d3d90d53ce-dev.cto.site/api/stripe/webhook"
+  : "https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/api/stripe/webhook";
 const EMAIL = `qa.webhook+${Date.now()}@example.com`;
 const { createHmac } = await import("node:crypto");
 
