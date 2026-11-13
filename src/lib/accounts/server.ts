@@ -19,7 +19,7 @@ import {
   requestPasswordResetUser,
   verifyResetTokenUser,
 } from "~/lib/accounts/reset-flow";
-import { buildResetLink } from "~/lib/accounts/reset-tokens";
+import { buildResetLink, redactResetLink } from "~/lib/accounts/reset-tokens";
 import { sendPasswordResetEmail } from "~/lib/accounts/mail";
 import {
   checkSignInAllowed,
@@ -332,7 +332,7 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
           `[copyshelf] password-reset email NOT sent — outbound delivery is blocked on a mail secret (set ${"RESEND_API_KEY"} in Settings → Secrets). The link below is only in this server log:`,
           error,
         );
-        console.log(`[copyshelf] password-reset link (delivery pending): ${link}`);
+        console.log(`[copyshelf] password-reset link (delivery pending): ${redactResetLink(link)}`);
       }
     }
 
