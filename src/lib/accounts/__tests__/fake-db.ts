@@ -178,6 +178,48 @@ export class FakeDb {
       return matched.map((user) => ({ id: user.id, email: user.email }));
     }
 
+    if (
+      text.startsWith(
+        "update users set stripe_subscription_id = null where stripe_subscription_id = ?",
+      )
+    ) {
+      // customer.subscription.deleted matched by subscription id while another
+      // active entitlement is preserved: the deleted subscription's stored id
+      // is retired, the flag is NOT touched.
+      const subscriptionId = String(values[0]);
+      const matched = this.users.filter((user) => user.stripe_subscription_id === subscriptionId);
+      for (const user of matched) {
+        user.stripe_subscription_id = null;
+      }
+      return matched.map((user) => ({ id: user.id, email: user.email }));
+    }
+
+    if (text.startsWith("update users set stripe_subscription_id = case when")) {
+      // customer.subscription.deleted with another active entitlement
+      // preserved (values: sub, sub, customer-or-email): the stored
+      // subscription id is cleared only when it IS the deleted one; is_pro is
+      // never touched on this path.
+      const eventSubscriptionId = values[0] == null ? null : String(values[0]);
+      const byCustomer = text.includes("where stripe_customer_id = ?");
+      const email = String(values[2]).toLowerCase();
+      const customerId = byCustomer ? String(values[2]) : null;
+      const matched = this.users.filter(
+        (user) =>
+          (byCustomer && user.stripe_customer_id === customerId) ||
+          (!byCustomer && String(user.email).toLowerCase() === email),
+      );
+      for (const user of matched) {
+        if (
+          eventSubscriptionId !== null &&
+          user.stripe_subscription_id != null &&
+          user.stripe_subscription_id === eventSubscriptionId
+        ) {
+          user.stripe_subscription_id = null;
+        }
+      }
+      return matched.map((user) => ({ id: user.id, email: user.email }));
+    }
+
     if (text.startsWith("select id, email, stripe_subscription_id from users where ")) {
       // charge.refunded candidate read, one branch per matching anchor. The
       // handler reads candidates, applies the preservation filter, then clears

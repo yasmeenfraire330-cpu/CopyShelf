@@ -4,13 +4,16 @@ import { FakeDb } from "./fake-db";
 import { applyStripeEvent } from "../stripe-webhook";
 
 /**
- * Billing-safety audit probes — 2026-11-13 (owner-commissioned audit).
+ * Billing-safety audit probes — 2026-11-13 (owner-commissioned audit), now
+ * flipped to the corrected behavior by the 2026-11-13 billing-safety fix
+ * (branch fix/billing-safety-2026-11-13).
  *
  * These tests PROBE the subscription lifecycle with the same fake-event harness
- * the webhook suite uses. They assert CURRENT behavior, including behavior the
- * audit flags as a defect: where a test pins buggy behavior, the comment says
- * so explicitly (AUDIT FINDING). Nothing here is a fix or a desired-behavior
- * spec — the audit report is the spec; fixes come later, after owner review.
+ * the webhook suite uses. The audit originally pinned CURRENT behavior here,
+ * including the five defects it flagged (AUDIT FINDING); after the owner
+ * approved all five findings, those probes were flipped to assert the FIXED
+ * behavior and end green. Where a probe's outcome changed, the comment says so
+ * explicitly (FIXED). The audit report and billing-fixes-report are the specs.
  *
  * Scenario family (per the audit brief):
  *   - duplicate checkout / invoice deliveries
@@ -132,20 +135,28 @@ function refund(args: {
 }
 
 /** The monthly-then-yearly overlap: one account, two live subscriptions. */
-async function seedMonthlyThenYearly(): Promise<void> {
-  await applyStripeEvent(fake.sql, checkout({
+async function seedMonthlyThenYearly(): Promise<{ monthly: StripeOutcome; yearly: StripeOutcome }> {
+  const monthly = (await applyStripeEvent(fake.sql, checkout({
     eventId: "evt_chk_monthly",
     created: T1,
     customerId: "cus_C",
     subscriptionId: "sub_m",
-  }));
-  await applyStripeEvent(fake.sql, checkout({
+  }))) as StripeOutcome;
+  const yearly = (await applyStripeEvent(fake.sql, checkout({
     eventId: "evt_chk_yearly",
     created: T2,
     customerId: "cus_C",
     subscriptionId: "sub_y",
-  }));
+  }))) as StripeOutcome;
+  return { monthly, yearly };
 }
+
+/** The subset of StripeEventResult the probes assert on. */
+type StripeOutcome = {
+  ok: boolean;
+  applied: boolean;
+  note?: string;
+};
 
 describe("audit probes: duplicate deliveries (safe paths re-verified)", () => {
   test("a redelivered checkout.session.completed is a no-op; the invoice for the same purchase adds no second grant", async () => {
@@ -180,17 +191,21 @@ describe("audit probes: duplicate deliveries (safe paths re-verified)", () => {
 });
 
 describe("audit probes: monthly + yearly overlap (audit finding A1)", () => {
-  test("two checkouts on one email: one account, single boolean entitlement, newest subscription id wins", async () => {
-    await seedMonthlyThenYearly();
+  test("two checkouts on one email: one account, single boolean entitlement, newest subscription id wins — and the second checkout is flagged", async () => {
+    const { monthly, yearly } = await seedMonthlyThenYearly();
 
     expect(fake.users).toHaveLength(1);
     expect(fake.users[0]?.is_pro).toBe(true);
-    // AUDIT FINDING (context for A3): the account stores only the LATEST
-    // subscription id. sub_m lives on only in the event log.
+    // FIXED (2026-11-13 finding 2): the single boolean stands and the newest
+    // subscription id is stored; the SECOND checkout on the account is
+    // detected and flagged (the charge already happened on Stripe's side — the
+    // flag is the loud log that drives the dashboard-refund recovery path).
     expect(fake.users[0]?.stripe_subscription_id).toBe("sub_y");
+    expect(monthly.note).toBeUndefined();
+    expect(yearly.note).toBe("duplicate_subscription_grant");
   });
 
-  test("AUDIT FINDING A1: deleting the OLDER subscription revokes Pro although the yearly subscription is still active", async () => {
+  test("FIXED (A1): deleting the OLDER subscription preserves Pro while the yearly subscription is still active", async () => {
     await seedMonthlyThenYearly();
     expect(fake.users[0]?.is_pro).toBe(true);
 
@@ -204,15 +219,17 @@ describe("audit probes: monthly + yearly overlap (audit finding A1)", () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    // Current behavior: Pro is revoked wholesale. The refund side protects
-    // against exactly this via hasOtherActiveGrant; the deletion side does not.
+    // FIXED (2026-11-13 finding 1): Pro is no longer revoked wholesale — the
+    // yearly subscription is still an active entitlement, so only the
+    // monthly's claim ends. The stored id keeps pointing at the subscription
+    // the customer still pays for.
     expect(result.applied).toBe(true);
-    expect(fake.users[0]?.is_pro).toBe(false);
-    // The stored id still points at the subscription the customer STILL PAYS FOR.
+    expect(result.note).toBe("preserved_other_entitlement");
+    expect(fake.users[0]?.is_pro).toBe(true);
     expect(fake.users[0]?.stripe_subscription_id).toBe("sub_y");
   });
 
-  test("AUDIT FINDING A1 (worst case): after that wrongful revocation, only the NEXT YEARLY renewal restores Pro — up to ~12 months", async () => {
+  test("FIXED (A1): after that deletion there is no stranded-payer window — Pro never dropped", async () => {
     await seedMonthlyThenYearly();
     await applyStripeEvent(fake.sql, deletion({
       eventId: "evt_del_m",
@@ -220,11 +237,11 @@ describe("audit probes: monthly + yearly overlap (audit finding A1)", () => {
       customerId: "cus_C",
       subscriptionId: "sub_m",
     }));
-    expect(fake.users[0]?.is_pro).toBe(false);
+    // FIXED (2026-11-13 finding 1): the customer's yearly Pro survives the
+    // monthly's cancellation continuously — the audit's up-to-~12-month
+    // lockout cannot happen. The yearly renewal simply keeps re-granting.
+    expect(fake.users[0]?.is_pro).toBe(true);
 
-    // The yearly renewal invoice is a fresh, strictly-newer payment: the
-    // ordering guard lets it re-grant. Until then (up to 12 months) the
-    // customer pays for yearly Pro and has none.
     const renewal = await applyStripeEvent(fake.sql, invoice({
       eventId: "evt_inv_y_renewal",
       created: T4,
@@ -238,7 +255,7 @@ describe("audit probes: monthly + yearly overlap (audit finding A1)", () => {
     expect(fake.users[0]?.is_pro).toBe(true);
   });
 
-  test("AUDIT FINDING A1 (reverse direction): deleting the NEWER subscription also revokes Pro although the monthly is still active", async () => {
+  test("FIXED (A1, reverse direction): deleting the NEWER subscription preserves Pro via the monthly and retires the dead stored id", async () => {
     await seedMonthlyThenYearly();
     expect(fake.users[0]?.is_pro).toBe(true);
 
@@ -251,28 +268,48 @@ describe("audit probes: monthly + yearly overlap (audit finding A1)", () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
+    // FIXED (2026-11-13 finding 1): the monthly is still active, so Pro
+    // survives; the stored id DID point at the deleted subscription, so it is
+    // retired (the dead id cannot anchor later events), and the next monthly
+    // renewal re-anchors it.
     expect(result.applied).toBe(true);
-    expect(fake.users[0]?.is_pro).toBe(false);
-    // Here the stored id IS the deleted subscription, so it is cleared.
+    expect(result.note).toBe("preserved_other_entitlement");
+    expect(fake.users[0]?.is_pro).toBe(true);
     expect(fake.users[0]?.stripe_subscription_id).toBe(null);
+
+    const monthlyRenewal = await applyStripeEvent(fake.sql, invoice({
+      eventId: "evt_inv_m_renewal",
+      created: T4,
+      customerId: "cus_C",
+      subscriptionId: "sub_m",
+    }));
+    expect(monthlyRenewal.ok).toBe(true);
+    if (!monthlyRenewal.ok) return;
+    expect(monthlyRenewal.applied).toBe(true);
+    expect(fake.users[0]?.stripe_subscription_id).toBe("sub_m");
   });
 
-  test("whether a monthly cancellation revokes Pro depends on the deletion's created timestamp vs the yearly grant (ordering-guard accident)", async () => {
-    // A cancellation created BEFORE the yearly grant but delivered AFTER it —
-    // Stripe redeliveries and outages make this window real — is judged stale
-    // by the customer-level ordering guard and dropped, so Pro SURVIVES.
+  test("FIXED (A3): a monthly cancellation is judged by its recorded cancellation time, not delivery timing — a late-delivered cancellation applies and preserves the surviving yearly Pro", async () => {
+    // FIXED (2026-11-13 finding 3): under the customer-level ordering guard the
+    // outcome of THIS EXACT event depended on delivery luck (dropped as
+    // "stale" when delivered after the yearly grant, applied when delivered
+    // before it). Now the deletion of sub_m is judged against sub_m's own
+    // grants: it applies in either order, ends sub_m's claim, and the
+    // finding-1 rule preserves Pro through the still-active yearly.
     await seedMonthlyThenYearly();
     const lateButOlder = await applyStripeEvent(fake.sql, deletion({
       eventId: "evt_del_m_late",
-      created: T1 + 1_800, // between the two grants
+      created: T1 + 1_800, // between the two grants, delivered after both
       customerId: "cus_C",
       subscriptionId: "sub_m",
     }));
 
     expect(lateButOlder.ok).toBe(true);
     if (!lateButOlder.ok) return;
-    expect(lateButOlder.note).toBe("stale_deletion");
-    expect(fake.users[0]?.is_pro).toBe(true); // preserved — but only by timing luck
+    expect(lateButOlder.note).toBe("preserved_other_entitlement");
+    expect(fake.users[0]?.is_pro).toBe(true); // preserved by the rule, not by timing luck
+    // The log now records sub_m as ended either way, so later decisions see
+    // one active subscription (the yearly).
   });
 });
 
@@ -395,14 +432,20 @@ describe("audit probes: renewal vs cancellation ordering (safe paths re-verified
 
     expect(lateDeletion.ok).toBe(true);
     if (!lateDeletion.ok) return;
-    expect(lateDeletion.note).toBe("stale_deletion");
+    // FIXED (2026-11-13 findings 1+3): the safe outcome is unchanged — the new
+    // grant survives — but the mechanism is now per-subscription attribution
+    // (the late deletion of sub_m applies and ends sub_m's own claim, and the
+    // finding-1 rule preserves Pro through the active sub_y), not the
+    // customer-level timing guard dropping it.
+    expect(lateDeletion.applied).toBe(true);
+    expect(lateDeletion.note).toBe("preserved_other_entitlement");
     expect(fake.users[0]?.is_pro).toBe(true);
     expect(fake.users[0]?.stripe_subscription_id).toBe("sub_y");
   });
 });
 
 describe("audit probes: grant classification (audit finding A4)", () => {
-  test("AUDIT FINDING A4: a completed, PAID, payment-mode (one-off) checkout session grants Pro — mode is never checked", async () => {
+  test("FIXED (A4): a completed, PAID, payment-mode (one-off) checkout session grants nothing — mode is checked", async () => {
     const oneOff = {
       id: "evt_chk_oneoff",
       type: "checkout.session.completed",
@@ -423,10 +466,13 @@ describe("audit probes: grant classification (audit finding A4)", () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.applied).toBe(true); // current behavior: granted
-    expect(fake.users[0]?.is_pro).toBe(true);
-    // And with no subscription behind it, no renewal invoice ever comes — the
-    // flag has no future revocation signal anchored to this purchase.
-    expect(fake.users[0]?.stripe_subscription_id ?? null).toBe(null);
+    // FIXED (2026-11-13 finding 4): a one-off payment is never an entitlement —
+    // acknowledged (200, no Stripe retry loop) with the reason logged.
+    expect(result.applied).toBe(false);
+    expect(result.note).toBe("one_off_payment");
+    expect(fake.users[0]?.is_pro).toBe(false);
+    // And no account is provisioned for it either: a one-off buyer gets no Pro
+    // account that nothing could ever revoke.
+    expect(fake.users).toHaveLength(1);
   });
 });
