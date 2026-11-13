@@ -110,7 +110,7 @@ function BrandPage() {
           <div className="mt-6 grid gap-6 sm:grid-cols-2">
             <section className="rounded-2xl border border-slate-200 p-6 dark:border-white/10">
               <div className="flex justify-center py-6">
-                <img src="/logo-cs.png" alt="CopyShelf logo" width={128} height={128} className="h-24 w-24" />
+                <img src="/logo-cs.png" alt="CopyShelf logo" width={128} height={128} loading="lazy" decoding="async" className="h-24 w-24" />
               </div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 Logo chip — PNG, 512px
@@ -126,6 +126,8 @@ function BrandPage() {
                     alt="CopyShelf logo"
                     width={128}
                     height={128}
+                    loading="lazy"
+                    decoding="async"
                     className="h-24 w-24"
                   />
                 </div>

@@ -9,11 +9,11 @@
 /** The one public address for the site — kept absolute for canonical + social tags. */
 export const SITE_URL = "https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/";
 
-/** The share preview image served from the site's static directory (1536×1024 PNG). */
+/** The share preview image served from the site's static directory (1200×630 PNG). */
 export const OG_IMAGE_PATH = "/og-image.png";
 export const OG_IMAGE_URL = `${SITE_URL.replace(/\/+$/, "")}${OG_IMAGE_PATH}`;
-export const OG_IMAGE_WIDTH = "1536";
-export const OG_IMAGE_HEIGHT = "1024";
+export const OG_IMAGE_WIDTH = "1200";
+export const OG_IMAGE_HEIGHT = "630";
 
 /** Every route's share card is a large summary image — the biggest preview X/Slack/Facebook show. */
 export const TWITTER_CARD = "summary_large_image";
