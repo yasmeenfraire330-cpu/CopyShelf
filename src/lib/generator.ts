@@ -5,6 +5,7 @@ import { accountCapFailure, resolveGenerationAllowance } from "~/lib/accounts/qu
 import { saveGeneration } from "~/lib/accounts/save";
 import { resolveSessionUser } from "~/lib/accounts/server";
 import { limitMessage, reserveGenerationSlot, reserveSiteSlot } from "~/lib/rate-limit";
+import { TONES, type CopyBlocks, type GenerationInput, type ToneId } from "~/lib/tones";
 
 /**
  * CopyShelf generation layer.
@@ -15,32 +16,11 @@ import { limitMessage, reserveGenerationSlot, reserveSiteSlot } from "~/lib/rate
  *
  * There is deliberately no fallback copy: if the model is unreachable or not
  * configured, the caller gets a typed error and the UI says so plainly.
+ *
+ * Client-safe constants and data shapes (`TONES`, tone/input/copy-block types)
+ * live in `~/lib/tones` — client components import them from there, never from
+ * this module, whose import graph is server-only.
  */
-
-export type ToneId = "confident" | "friendly" | "technical" | "playful";
-
-export const TONES: { id: ToneId; label: string; hint: string }[] = [
-  { id: "confident", label: "Confident & premium", hint: "Assured, understated, no hype" },
-  { id: "friendly", label: "Friendly & casual", hint: "Warm, everyday, like a shop owner talking" },
-  { id: "technical", label: "Technical & precise", hint: "Spec-led, matter-of-fact, for considered buyers" },
-  { id: "playful", label: "Playful", hint: "Light and witty, still clear" },
-];
-
-export type GenerationInput = {
-  productName: string;
-  category: string;
-  rawNotes: string;
-  targetCustomer: string;
-  tone: ToneId;
-  includeWords: string;
-};
-
-export type CopyBlocks = {
-  title: string;
-  bullets: string[];
-  description: string;
-  metaDescription: string;
-};
 
 export type GenerationSuccess = {
   ok: true;

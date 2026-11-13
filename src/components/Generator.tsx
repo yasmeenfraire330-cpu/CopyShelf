@@ -3,14 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
 import { getBillingStatus } from "~/lib/billing";
 import {
-  TONES,
   generateCopy,
   getGeneratorStatus,
-  type CopyBlocks,
   type GenerationFailure,
   type GenerationSuccess,
-  type ToneId,
 } from "~/lib/generator";
+import { TONES, type CopyBlocks, type ToneId } from "~/lib/tones";
 import { getMyUsage, type UsageState } from "~/lib/accounts/server";
 
 type FormState = {

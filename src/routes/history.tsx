@@ -10,7 +10,7 @@ import {
   listSavedGenerations,
   type SavedHistoryResult,
 } from "~/lib/accounts/history-server";
-import { TONES, type GenerationInput, type CopyBlocks } from "~/lib/generator";
+import { TONES, type GenerationInput, type CopyBlocks } from "~/lib/tones";
 import { LivingLogo } from "~/components/LivingLogo";
 
 const PAGE_TITLE = "Saved history — CopyShelf";
