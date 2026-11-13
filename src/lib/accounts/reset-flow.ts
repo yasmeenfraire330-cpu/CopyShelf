@@ -1,6 +1,6 @@
 import { hashPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "~/lib/accounts/password";
 import { consumeResetToken, createResetToken, hashResetToken, type CreatedResetToken } from "~/lib/accounts/reset-tokens";
-import type { AuthFailure, Sql } from "~/lib/accounts/types";
+import type { Sql } from "~/lib/accounts/types";
 import { toIso } from "~/lib/accounts/types";
 import { MESSAGES, isValidEmail, normalizeEmail } from "~/lib/accounts/users";
 
@@ -31,9 +31,26 @@ export const RESET_MESSAGES = {
   resetDone: "Your password has been changed. Sign in with the new one to keep going.",
 } as const;
 
+/**
+ * The failure codes the reset REQUEST flow can actually emit — deliberately
+ * narrower than the shared AuthFailure union. Signup-only codes
+ * ("email_taken") and sign-in-only codes ("invalid_credentials",
+ * "rate_limited") cannot occur on this path, and "unavailable" is decided by
+ * the server wrapper before the flow runs. Keeping the failure branch tight is
+ * what lets server.ts pass these codes straight through the visitor-facing
+ * ResetOutcome contract (TS2322 at the call site) — a type-level
+ * normalization only: values, responses and the no-enumeration posture are
+ * untouched.
+ */
+export type ResetRequestFailure = {
+  ok: false;
+  code: "invalid_input" | "server_error";
+  message: string;
+};
+
 export type ResetRequestResult =
   | { ok: true; /** Whether an account matched — never surfaced to the visitor. */ found: boolean; email: string; reset: CreatedResetToken | null }
-  | AuthFailure;
+  | ResetRequestFailure;
 
 export type ResetCompletionResult =
   | { ok: true }
