@@ -63,6 +63,17 @@ import { sendClaimAccountEmail } from "./mail";
  *     per our records (see `hasOtherActiveGrant`). The stored Stripe ids are
  *     NOT cleared by a refund: the subscription itself survives the refund, and
  *     a renewal invoice re-grants against the same ids.
+ *   - AMBIGUITY GATE: a full refund whose payload names NO subscription id (the
+ *     norm for real `charge.refunded` charges) cannot be attributed to one
+ *     subscription. When the event log shows the customer holds MORE THAN ONE
+ *     distinct subscription grant with no recorded revocation (monthly +
+ *     yearly on one account is possible today), the refund is ambiguous — it
+ *     could be either subscription or the account's whole spend. Failing the
+ *     wrong read strands a paying customer (the surviving subscription only
+ *     re-grants at its next renewal, up to ~12 months for a yearly), so the
+ *     refund is recorded and logged loudly but Pro is NOT revoked — fail-safe
+ *     toward the paying customer. A refund that DOES name a subscription id is
+ *     never ambiguous: it matches that subscription directly.
  *   - customer.subscription.updated with cancel_at_period_end is deliberately
  *     NOT handled: Pro stays through the paid-through period and is removed
  *     only when the subscription actually ends (the deleted event).
@@ -152,11 +163,15 @@ export type StripeEventResult =
         | "stale_refund"
         | "partial_refund"
         | "unreadable_refund"
-        | "preserved_other_entitlement";
+        | "preserved_other_entitlement"
+        | "ambiguous_multi_subscription";
       /** Present only when the grant provisioned a brand-new Pro account. */
       provisioned?: true;
       claimEmail?: string;
       claimLink?: string;
+      /** Present only on `ambiguous_multi_subscription`: the customer and the
+       * distinct active subscription ids the ambiguity is between, for the log. */
+      ambiguous?: { customerId: string; subscriptionIds: string[] };
     }
   | { ok: false; reason: string };
 
@@ -748,6 +763,56 @@ async function hasOtherActiveGrant(
 }
 
 /**
+ * The distinct subscription ids our records show as STILL ACTIVE for the same
+ * anchors — the multi-subscription ambiguity gate's input. A full refund with
+ * no subscription id on the payload is ambiguous exactly when this returns
+ * more than one id: the money went back, but our log cannot say WHICH
+ * subscription ended.
+ *
+ * Same log test as `hasOtherActiveGrant` (grant rows minus their revocations),
+ * the same anchor discipline as `grantIsStale`/`revocationIsStale` (a row
+ * matches when ANY anchor overlaps, empties passed as SQL NULL and never
+ * matching), and the same attribution rule: rows without a subscription id
+ * (id-less refunds among them) cannot be pinned to a subscription and so
+ * neither add one nor revoke one. Grants are de-duplicated by subscription id
+ * — renewal invoices legitimately re-grant the same subscription and must not
+ * manufacture a second one.
+ */
+async function activeGrantSubscriptionIds(db: Sql, anchors: EventAnchors): Promise<string[]> {
+  const rows = await db<Row>`
+    select type, subscription_id, event_created
+      from stripe_events
+     where (type in ('checkout.session.completed', 'invoice.paid', 'invoice.payment_succeeded')
+            or type = ${DELETION_EVENT_TYPE}
+            or type = ${REFUND_EVENT_TYPE})
+       and (customer_id = ${anchors.customerId || null}
+            or email = ${anchors.email || null}
+            or subscription_id = ${anchors.subscriptionId || null})
+  `;
+  type LogEntry = { subscriptionId: string; at: number | null };
+  const grants = new Map<string, LogEntry>();
+  const revocations: LogEntry[] = [];
+  for (const row of rows) {
+    const subscriptionId = typeof row.subscription_id === "string" ? row.subscription_id : "";
+    if (!subscriptionId) continue;
+    const type = String(row.type);
+    const entry: LogEntry = { subscriptionId, at: toSeconds(row.event_created) };
+    if (type === DELETION_EVENT_TYPE || type === REFUND_EVENT_TYPE) revocations.push(entry);
+    else grants.set(subscriptionId, entry);
+  }
+  const active: string[] = [];
+  for (const grant of grants.values()) {
+    const revoked = revocations.some(
+      (revocation) =>
+        revocation.subscriptionId === grant.subscriptionId &&
+        (revocation.at === null || grant.at === null || revocation.at >= grant.at),
+    );
+    if (!revoked) active.push(grant.subscriptionId);
+  }
+  return active;
+}
+
+/**
  * The charge.refunded path.
  *
  * Matching discipline (same as the deletion path): the account's stored Stripe
@@ -768,6 +833,14 @@ async function hasOtherActiveGrant(
  *     before the refund but delivered after it is blocked by `grantIsStale`,
  *     which treats recorded refunds as revocations — a replayed checkout can
  *     never restore Pro that a refund took away.
+ *
+ * Ambiguity gate (multi-subscription fail-safe): when the payload carries NO
+ * subscription id and the durable log shows more than one distinct active
+ * subscription grant for the same anchors, the refund cannot be attributed to
+ * one subscription — it may be one of several, or the account's whole spend.
+ * The event is recorded (idempotent, replay-safe) and nothing is revoked; the
+ * caller logs the ambiguity loudly with the ids. A refund that names its
+ * subscription skips the gate entirely and matches directly.
  *
  * Preservation (another active entitlement per our records, see
  * `hasOtherActiveGrant` and the stored-id comparison below) only ever narrows
@@ -805,6 +878,28 @@ async function applyRefundEvent(
   if (await revocationIsStale(db, anchors, created)) {
     await recordStripeEvent(db, eventId, REFUND_EVENT_TYPE, anchors, created);
     return { ok: true, applied: false, matched: 0, note: "stale_refund" };
+  }
+
+  // Ambiguity gate: an id-less full refund (real charge payloads name no
+  // subscription) on a customer holding MORE THAN ONE distinct active
+  // subscription per our records cannot be attributed to one subscription —
+  // revoking on the wrong read strips Pro the customer still pays for, and
+  // the surviving subscription would not re-grant until its next renewal.
+  // Fail safe toward the paying customer: record the event, revoke nothing;
+  // the handler logs the ambiguity loudly with the ids. A payload that DOES
+  // name a subscription never reaches this branch — it matches directly.
+  if (!subscriptionId) {
+    const activeSubscriptions = await activeGrantSubscriptionIds(db, anchors);
+    if (activeSubscriptions.length > 1) {
+      await recordStripeEvent(db, eventId, REFUND_EVENT_TYPE, anchors, created);
+      return {
+        ok: true,
+        applied: false,
+        matched: 0,
+        note: "ambiguous_multi_subscription",
+        ambiguous: { customerId, subscriptionIds: activeSubscriptions },
+      };
+    }
   }
 
   // Matching: stored customer id first, then stored subscription id, then the
@@ -1054,6 +1149,11 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
     } else if (result.ok && result.note === "preserved_other_entitlement") {
       console.log(
         `[copyshelf] Stripe webhook recorded a full refund and preserved Pro — our records show another active entitlement for this customer.`,
+      );
+    } else if (result.ok && result.note === "ambiguous_multi_subscription") {
+      const ids = result.ambiguous?.subscriptionIds ?? [];
+      console.error(
+        `[copyshelf] Stripe webhook recorded a FULL refund that cannot be matched to ONE subscription: the charge carries no subscription id and our records show ${String(ids.length)} active subscriptions for customer ${result.ambiguous?.customerId || "(no customer id on the charge)"}: ${ids.join(", ") || "(none on record)"}. Pro is PRESERVED (fail-safe toward the paying customer) — if the refund did end a specific subscription, revoke that subscription explicitly and it will be matched by id.`,
       );
     } else if (result.ok && result.provisioned) {
       console.log(

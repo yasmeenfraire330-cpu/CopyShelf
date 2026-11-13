@@ -1284,3 +1284,145 @@ describe("charge.refunded (full refund ends Pro; partial never does)", () => {
     expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_late")).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Multi-subscription refund ambiguity gate (owner-required regressions)
+//
+// A customer can hold TWO subscriptions on one account (monthly + yearly
+// payment links). A real charge.refunded payload names no subscription id, so
+// a full refund of ONE of them is ambiguous: revoking Pro on the wrong read
+// strips entitlement the surviving subscription still pays for. The gate
+// fails safe — record + log, never revoke — and must not over-trigger in the
+// normal single-subscription case.
+// ---------------------------------------------------------------------------
+
+describe("multi-subscription refund ambiguity gate", () => {
+  /** Two active subscriptions granted against the same customer and email. */
+  async function grantTwoSubscriptions(): Promise<void> {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_yearly" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_grant_monthly", T0, { subscription: "sub_monthly" }));
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_grant_yearly", T0 + 10, { subscription: "sub_yearly" }));
+    expect(fake.users[0]?.is_pro).toBe(true);
+  }
+
+  test("AMBIGUOUS refund: two active grants, no subscription id on the payload → recorded, Pro NOT revoked", async () => {
+    await grantTwoSubscriptions();
+
+    // Real charge.refunded payloads carry no subscription id.
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_ambiguous", T0 + 100, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.note).toBe("ambiguous_multi_subscription");
+    expect(result.ambiguous?.customerId).toBe("cus_reg_1");
+    expect([...(result.ambiguous?.subscriptionIds ?? [])].sort()).toEqual([
+      "sub_monthly",
+      "sub_yearly",
+    ]);
+    // Fail-safe: Pro survives the ambiguity.
+    expect(fake.users[0]?.is_pro).toBe(true);
+    // Recorded (idempotent, replay-safe) with the refund's anchors.
+    const recorded = fake.stripeEvents.find((row) => row.event_id === "evt_refund_ambiguous");
+    expect(recorded?.type).toBe("charge.refunded");
+    expect(recorded?.customer_id).toBe("cus_reg_1");
+    expect(recorded?.email).toBe("merchant@example.com");
+  });
+
+  test("the gate must not over-trigger: one recorded subscription, id-less full refund still clears Pro", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_single_grant", T0));
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_single", T0 + 100, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("renewal grants for the SAME subscription do not create ambiguity (distinct subscriptions counted)", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_first", T0));
+    // Two renewals of the same subscription: three grant rows, one distinct id.
+    await applyStripeEvent(fake.sql, invoiceEvent("evt_renewal_1", T0 + 2_592_000));
+    await applyStripeEvent(fake.sql, invoiceEvent("evt_renewal_2", T0 + 5_184_000));
+
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_renewed", T0 + 6_000_000, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a second subscription that was already revoked does not create ambiguity", async () => {
+    await grantTwoSubscriptions();
+    // The yearly subscription ended — its grant no longer counts as active.
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_yearly", T0 + 50, { id: "sub_yearly" }));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_after_del", T0 + 100, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.note).toBeUndefined();
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("after an ambiguous refund, subscription.deleted for one sub still clears Pro (it names its subscription)", async () => {
+    await grantTwoSubscriptions();
+
+    const ambiguous = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_amb_then_del", T0 + 100, { subscription: "" }),
+    );
+    expect(ambiguous.ok).toBe(true);
+    if (!ambiguous.ok) return;
+    expect(ambiguous.note).toBe("ambiguous_multi_subscription");
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    // The deletion carries its own subscription id, so it is never ambiguous.
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_monthly", T0 + 150, { id: "sub_monthly" }));
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a replayed ambiguous refund is an idempotent duplicate", async () => {
+    await grantTwoSubscriptions();
+    const first = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_amb_replay", T0 + 100, { subscription: "" }),
+    );
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.note).toBe("ambiguous_multi_subscription");
+
+    const replay = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_amb_replay", T0 + 100, { subscription: "" }),
+    );
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.applied).toBe(false);
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.filter((row) => row.event_id === "evt_refund_amb_replay")).toHaveLength(1);
+  });
+});
