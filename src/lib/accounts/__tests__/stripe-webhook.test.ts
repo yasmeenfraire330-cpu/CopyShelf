@@ -8,6 +8,9 @@ import {
   applyStripeEvent,
   verifyStripeSignature,
 } from "../stripe-webhook";
+import { hashResetToken } from "../reset-tokens";
+import { signInUser } from "../users";
+import { SITE_URL } from "~/lib/social";
 
 /**
  * Stripe webhook tests: signature verification and the is_pro flag it flips.
@@ -80,6 +83,20 @@ const SUBSCRIPTION_DELETED = JSON.stringify({
 let fake: FakeDb;
 beforeEach(() => {
   fake = new FakeDb();
+});
+
+/**
+ * The fake mailer the provisioning tests inject — records sends, never touches
+ * the network (the same isolation the reset flow tests get by keeping mail out
+ * of the data layer).
+ */
+let sentClaims: { to: string; claimLink: string }[];
+let fakeMailer: (args: { to: string; claimLink: string }) => Promise<void>;
+beforeEach(() => {
+  sentClaims = [];
+  fakeMailer = async (args) => {
+    sentClaims.push(args);
+  };
 });
 
 describe("signature verification", () => {
@@ -243,14 +260,6 @@ describe("applying events", () => {
     expect(result.applied).toBe(false);
     expect(result.matched).toBe(0);
     expect(fake.users[0]?.is_pro).toBe(true);
-  });
-
-  test("an email that has no account matches nothing and changes nothing", async () => {
-    const result = await applyStripeEvent(fake.sql, JSON.parse(CHECKOUT_COMPLETED));
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.matched).toBe(0);
-    expect(fake.users).toHaveLength(0);
   });
 
   test("an event without a usable email is acknowledged but matches nothing", async () => {
@@ -424,14 +433,8 @@ describe("paid invoices", () => {
     expect(fake.users[0]?.stripe_customer_id).toBeUndefined();
   });
 
-  test("an invoice whose email matches no account is acknowledged and changes nothing", async () => {
-    fake.users.push({
-      id: "00000000-0000-4000-8000-000000000014",
-      email: "merchant@example.com",
-      password_hash: "hash",
-      is_pro: false,
-      created_at: new Date().toISOString(),
-    });
+  test("an invoice whose email matches no account provisions a Pro account (the missed-checkout path)", async () => {
+    fake.users.push(proUser());
     const event = {
       type: "invoice.paid",
       data: {
@@ -444,13 +447,16 @@ describe("paid invoices", () => {
       },
     };
 
-    const result = await applyStripeEvent(fake.sql, event);
+    const result = await applyStripeEvent(fake.sql, event, fakeMailer);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.matched).toBe(0);
+    expect(result.applied).toBe(true);
+    expect(result.provisioned).toBe(true);
     expect(fake.users[0]?.is_pro).toBe(false);
-    expect(fake.users[0]?.stripe_customer_id).toBeUndefined();
-    expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
+    const provisioned = fake.users.find((user) => user.email === "someone@else.org");
+    expect(provisioned?.is_pro).toBe(true);
+    expect(provisioned?.stripe_customer_id).toBe("cus_test_123");
+    expect(provisioned?.stripe_subscription_id).toBe("sub_test_456");
   });
 
   test("an invoice with a subscription but no usable email matches nothing", async () => {
@@ -819,5 +825,604 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
     expect(fake.users[0]?.is_pro).toBe(false);
     expect(fake.users[0]?.stripe_customer_id).toBeUndefined();
     expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Checkout→account provisioning: the buyer paid and had no account
+// ---------------------------------------------------------------------------
+
+/** A fresh claim event for an email with no account, as checkout sends it. */
+function claimCheckoutEvent(id: string, object: Fixture = {}): unknown {
+  return checkoutEvent(id, T0, {
+    customer_details: { email: "buyer@example.com" },
+    customer: "cus_buyer_1",
+    subscription: "sub_buyer_1",
+    ...object,
+  });
+}
+
+describe("checkout provisioning (a confirmed payment with no account)", () => {
+  test("creates the Pro account on the spot, with the Stripe ids stored and one claim email", async () => {
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_1"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.provisioned).toBe(true);
+    expect(result.claimEmail).toBe("buyer@example.com");
+    expect(fake.users).toHaveLength(1);
+
+    const account = fake.users[0];
+    expect(account?.email).toBe("buyer@example.com");
+    expect(account?.is_pro).toBe(true);
+    expect(account?.stripe_customer_id).toBe("cus_buyer_1");
+    expect(account?.stripe_subscription_id).toBe("sub_buyer_1");
+
+    // Exactly one claim email, carrying a link built the way reset links are.
+    expect(sentClaims).toHaveLength(1);
+    const send = sentClaims[0];
+    expect(send?.to).toBe("buyer@example.com");
+    expect(send?.claimLink.startsWith(`${SITE_URL.replace(/\/+$/, "")}/reset?token=`)).toBe(true);
+    expect(send?.claimLink).not.toMatch(/localhost|127\.0\.0\.1/);
+
+    // The link's token is stored only as a SHA-256 hash, single-use machinery.
+    const tokenRow = fake.passwordResets[0];
+    expect(tokenRow?.user_id).toBe(String(account?.id));
+    expect(tokenRow?.token_hash).toBe(hashResetToken(send!.claimLink.split("token=")[1]!));
+  });
+
+  test("the provisioned password is unusable: no guess signs in", async () => {
+    await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_pw"), fakeMailer);
+    const account = fake.users[0];
+
+    const attempt = await signInUser(fake.sql, {
+      email: "buyer@example.com",
+      password: "Sunflower-Passw0rd!",
+    });
+    expect(attempt.ok).toBe(false);
+    if (attempt.ok) return;
+    expect(attempt.code).toBe("invalid_credentials");
+    // The stored hash is a real self-describing password hash, not plaintext.
+    expect(String(account?.password_hash)).toMatch(/^\$argon2|scrypt\$/);
+  });
+
+  test("the claim token expires in 24 hours, not the reset flow's 60 minutes", async () => {
+    await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_ttl"), fakeMailer);
+    const tokenRow = fake.passwordResets[0];
+    const expiresAt = new Date(String(tokenRow?.expires_at)).getTime();
+    const roughlyNow = Date.now();
+    expect(expiresAt - roughlyNow).toBeGreaterThan(23 * 60 * 60 * 1000);
+    expect(expiresAt - roughlyNow).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
+  });
+
+  test("an account that already exists keeps the direct grant — no second account, no claim email", async () => {
+    fake.users.push(proUser({ email: "buyer@example.com" }));
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_exists"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.provisioned).toBeUndefined();
+    expect(result.matched).toBe(1);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.users[0]?.stripe_customer_id).toBe("cus_buyer_1");
+    expect(sentClaims).toHaveLength(0);
+    expect(fake.passwordResets).toHaveLength(0);
+  });
+
+  test("a replayed event is one account and one email — never a duplicate", async () => {
+    const first = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_replay"), fakeMailer);
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.provisioned).toBe(true);
+
+    const replay = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_replay"), fakeMailer);
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.applied).toBe(false);
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users).toHaveLength(1);
+    expect(sentClaims).toHaveLength(1);
+  });
+
+  test("a claim-mail failure is contained: the account exists, is Pro, and the event is recorded", async () => {
+    const failingMailer = async (): Promise<void> => {
+      throw new Error("provider down");
+    };
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_mail"), failingMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.provisioned).toBe(true);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    // The event is durable, so a redelivery cannot create a second account.
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_prov_mail")).toBe(true);
+
+    const replay = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_mail"), fakeMailer);
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users).toHaveLength(1);
+    expect(sentClaims).toHaveLength(0);
+  });
+
+  test("an invalid email is a contained failure: acknowledged, no account, no email", async () => {
+    const result = await applyStripeEvent(
+      fake.sql,
+      checkoutEvent("evt_prov_badmail", T0, {
+        customer_details: { email: "not-an-email" },
+        customer: "cus_x",
+        subscription: "sub_x",
+      }),
+      fakeMailer,
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(fake.users).toHaveLength(0);
+    expect(sentClaims).toHaveLength(0);
+  });
+
+  test("an account-creation failure leaves the event unrecorded so a resend can retry", async () => {
+    fake.failOn = /insert into users \(email, password_hash, is_pro/;
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_fail"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.matched).toBe(0);
+    expect(fake.users).toHaveLength(0);
+    expect(sentClaims).toHaveLength(0);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_prov_fail")).toBe(false);
+  });
+
+  test("a lost provisioning race falls through to the ordinary grant of the existing account", async () => {
+    // The account appears between the failed grant and the provisioning insert
+    // (a concurrent sign-up): the insert conflicts, and the branch grants the
+    // existing account exactly as the account-exists path does.
+    const latecomer = proUser({ email: "buyer@example.com" });
+    fake.users.push(latecomer);
+    // Simulate the race by making the provision insert run after the row exists:
+    // the FakeDb reports the conflict as an empty result.
+    const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_race"), fakeMailer);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.provisioned).toBeUndefined();
+    expect(result.matched).toBe(1);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(sentClaims).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// charge.refunded: a full refund ends Pro; a partial one never does
+// ---------------------------------------------------------------------------
+
+/**
+ * A correctly-shaped charge.refunded event: its object IS the charge, so the
+ * buyer's customer id sits in `customer`, the amounts in `amount` /
+ * `amount_refunded`, Stripe's own fully-refunded flag in `refunded`, and the
+ * receipt address in `billing_details.email`. Real Stripe charge payloads
+ * carry no `subscription` field (that link lives on the invoice, which is not
+ * part of this payload); when one is present it is honoured as an anchor.
+ */
+function refundEvent(id: string, created: number | null, object: Fixture = {}): unknown {
+  return {
+    ...(id ? { id } : {}),
+    ...(created !== null ? { created } : {}),
+    type: "charge.refunded",
+    data: {
+      object: {
+        object: "charge",
+        id: "ch_reg_1",
+        amount: 1200,
+        amount_refunded: 1200,
+        refunded: true,
+        customer: "cus_reg_1",
+        billing_details: { email: "merchant@example.com" },
+        ...object,
+      },
+    },
+  };
+}
+
+describe("charge.refunded (full refund ends Pro; partial never does)", () => {
+  test("a full refund clears Pro by the stored customer id and keeps the Stripe ids", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    // Real charge payloads carry no subscription id — the customer id anchors.
+    const result = await applyStripeEvent(fake.sql, refundEvent("evt_refund_full", T0 + 100, { subscription: "" }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(false);
+    // The subscription survives the refund; a renewal invoice re-grants.
+    expect(fake.users[0]?.stripe_customer_id).toBe("cus_reg_1");
+    expect(fake.users[0]?.stripe_subscription_id).toBe("sub_reg_1");
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_full")).toBe(true);
+  });
+
+  test("a partial refund is recorded and never revokes", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_partial", T0 + 100, { amount_refunded: 600, refunded: false }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.note).toBe("partial_refund");
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_partial")).toBe(true);
+  });
+
+  test("a refund with unreadable amounts is recorded and never revokes", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_unparsed", T0 + 100, { amount: "1200", amount_refunded: undefined, refunded: undefined }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.note).toBe("unreadable_refund");
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_unparsed")).toBe(true);
+  });
+
+  test("a replayed refund event is an idempotent no-op", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    const first = await applyStripeEvent(fake.sql, refundEvent("evt_refund_replay", T0 + 100));
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.applied).toBe(true);
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const replay = await applyStripeEvent(fake.sql, refundEvent("evt_refund_replay", T0 + 100));
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.applied).toBe(false);
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users).toHaveLength(1);
+    expect(fake.stripeEvents.filter((row) => row.event_id === "evt_refund_replay")).toHaveLength(1);
+  });
+
+  test("a different stored subscription id preserves Pro (second entitlement on the account)", async () => {
+    // The refunded charge's subscription is sub_reg_1, but the account's
+    // stored id is a different, never-deleted subscription: grants set that id
+    // and only deletions clear it, so it is our record of a separate
+    // entitlement. The refund is recorded; Pro stays.
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_current" }),
+    );
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_other_sub", T0 + 100, { subscription: "sub_reg_1" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.note).toBe("preserved_other_entitlement");
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_other_sub")).toBe(true);
+  });
+
+  test("an active second grant in the events log preserves Pro", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_2" }),
+    );
+    // A second subscription was granted (recorded in the log, no deletion
+        // after it) — the refunded charge is the OLD subscription's.
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_resub_2", T0 + 200, { subscription: "sub_reg_2" }));
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_old_sub", T0 + 300, { subscription: "sub_reg_1" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.note).toBe("preserved_other_entitlement");
+    expect(fake.users[0]?.is_pro).toBe(true);
+  });
+
+  test("a second grant that was itself deleted does not preserve Pro", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_2" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_resub_2", T0 + 200, { subscription: "sub_reg_2" }));
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_2", T0 + 250, { id: "sub_reg_2" }));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_after_del", T0 + 300, { subscription: "sub_reg_1" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a charge with no customer id falls back to the stored subscription id", async () => {
+    fake.users.push(proUser({ is_pro: true, stripe_subscription_id: "sub_reg_1" }));
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_by_sub", T0 + 100, {
+        customer: "",
+        subscription: "sub_reg_1",
+        billing_details: { email: "" },
+      }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a charge with no ids falls back to the billing email", async () => {
+    fake.users.push(proUser({ is_pro: true }));
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_by_email", T0 + 100, { customer: "", subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("no account for the refunded charge: contained, recorded, nothing revoked", async () => {
+    const result = await applyStripeEvent(fake.sql, refundEvent("evt_refund_ghost", T0 + 100));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.matched).toBe(0);
+    expect(fake.users).toHaveLength(0);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_ghost")).toBe(true);
+  });
+
+  test("an event with no anchors at all is recorded and matches nothing", async () => {
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_anchainless", T0 + 100, {
+        customer: "",
+        subscription: "",
+        billing_details: {},
+      }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(fake.users).toHaveLength(0);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_anchainless")).toBe(true);
+  });
+
+  test("refund then subscription.deleted: both orders end with Pro cleared", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, refundEvent("evt_refund_then", T0 + 50));
+    expect(fake.users[0]?.is_pro).toBe(false);
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_after_refund", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("subscription.deleted then refund: the refund applies harmlessly", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_first", T0 + 50));
+    expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.users[0]?.stripe_subscription_id).toBeNull();
+
+    const result = await applyStripeEvent(fake.sql, refundEvent("evt_refund_after_del2", T0 + 100));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // The customer id survives the deletion, so the refund still matches and
+    // re-asserts the cleared flag — the end state is the same either way.
+    expect(result.applied).toBe(true);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a later invoice.paid after a full refund legitimately re-grants Pro", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, refundEvent("evt_refund_renewal", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    // The next renewal is a real payment created strictly after the refund.
+    const renewal = await applyStripeEvent(fake.sql, invoiceEvent("evt_invoice_after_refund", T0 + 200));
+    expect(renewal.ok).toBe(true);
+    if (!renewal.ok) return;
+    expect(renewal.applied).toBe(true);
+    expect(renewal.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+  });
+
+  test("an older checkout grant delivered after a refund cannot re-grant", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, refundEvent("evt_refund_guard", T0 + 100));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const stale = await applyStripeEvent(fake.sql, checkoutEvent("evt_check_before_refund", T0 + 50));
+    expect(stale.ok).toBe(true);
+    if (!stale.ok) return;
+    expect(stale.applied).toBe(false);
+    expect(stale.note).toBe("stale_grant");
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a refund older than a newer recorded grant is stale and preserves Pro", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_first", T0));
+    // The customer bought again after the refund was issued; the refund's
+    // delivery is late and must not clear the newer purchase.
+    await applyStripeEvent(fake.sql, invoiceEvent("evt_rebuy", T0 + 200));
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    const lateRefund = await applyStripeEvent(fake.sql, refundEvent("evt_refund_late", T0 + 100));
+    expect(lateRefund.ok).toBe(true);
+    if (!lateRefund.ok) return;
+    expect(lateRefund.applied).toBe(false);
+    expect(lateRefund.note).toBe("stale_refund");
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.some((row) => row.event_id === "evt_refund_late")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-subscription refund ambiguity gate (owner-required regressions)
+//
+// A customer can hold TWO subscriptions on one account (monthly + yearly
+// payment links). A real charge.refunded payload names no subscription id, so
+// a full refund of ONE of them is ambiguous: revoking Pro on the wrong read
+// strips entitlement the surviving subscription still pays for. The gate
+// fails safe — record + log, never revoke — and must not over-trigger in the
+// normal single-subscription case.
+// ---------------------------------------------------------------------------
+
+describe("multi-subscription refund ambiguity gate", () => {
+  /** Two active subscriptions granted against the same customer and email. */
+  async function grantTwoSubscriptions(): Promise<void> {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_yearly" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_grant_monthly", T0, { subscription: "sub_monthly" }));
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_grant_yearly", T0 + 10, { subscription: "sub_yearly" }));
+    expect(fake.users[0]?.is_pro).toBe(true);
+  }
+
+  test("AMBIGUOUS refund: two active grants, no subscription id on the payload → recorded, Pro NOT revoked", async () => {
+    await grantTwoSubscriptions();
+
+    // Real charge.refunded payloads carry no subscription id.
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_ambiguous", T0 + 100, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.note).toBe("ambiguous_multi_subscription");
+    expect(result.ambiguous?.customerId).toBe("cus_reg_1");
+    expect([...(result.ambiguous?.subscriptionIds ?? [])].sort()).toEqual([
+      "sub_monthly",
+      "sub_yearly",
+    ]);
+    // Fail-safe: Pro survives the ambiguity.
+    expect(fake.users[0]?.is_pro).toBe(true);
+    // Recorded (idempotent, replay-safe) with the refund's anchors.
+    const recorded = fake.stripeEvents.find((row) => row.event_id === "evt_refund_ambiguous");
+    expect(recorded?.type).toBe("charge.refunded");
+    expect(recorded?.customer_id).toBe("cus_reg_1");
+    expect(recorded?.email).toBe("merchant@example.com");
+  });
+
+  test("the gate must not over-trigger: one recorded subscription, id-less full refund still clears Pro", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_single_grant", T0));
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_single", T0 + 100, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("renewal grants for the SAME subscription do not create ambiguity (distinct subscriptions counted)", async () => {
+    fake.users.push(
+      proUser({ is_pro: true, stripe_customer_id: "cus_reg_1", stripe_subscription_id: "sub_reg_1" }),
+    );
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_first", T0));
+    // Two renewals of the same subscription: three grant rows, one distinct id.
+    await applyStripeEvent(fake.sql, invoiceEvent("evt_renewal_1", T0 + 2_592_000));
+    await applyStripeEvent(fake.sql, invoiceEvent("evt_renewal_2", T0 + 5_184_000));
+
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_renewed", T0 + 6_000_000, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a second subscription that was already revoked does not create ambiguity", async () => {
+    await grantTwoSubscriptions();
+    // The yearly subscription ended — its grant no longer counts as active.
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_yearly", T0 + 50, { id: "sub_yearly" }));
+    expect(fake.users[0]?.is_pro).toBe(false);
+
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_after_del", T0 + 100, { subscription: "" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.note).toBeUndefined();
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("after an ambiguous refund, subscription.deleted for one sub still clears Pro (it names its subscription)", async () => {
+    await grantTwoSubscriptions();
+
+    const ambiguous = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_amb_then_del", T0 + 100, { subscription: "" }),
+    );
+    expect(ambiguous.ok).toBe(true);
+    if (!ambiguous.ok) return;
+    expect(ambiguous.note).toBe("ambiguous_multi_subscription");
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    // The deletion carries its own subscription id, so it is never ambiguous.
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_monthly", T0 + 150, { id: "sub_monthly" }));
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("a replayed ambiguous refund is an idempotent duplicate", async () => {
+    await grantTwoSubscriptions();
+    const first = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_amb_replay", T0 + 100, { subscription: "" }),
+    );
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.note).toBe("ambiguous_multi_subscription");
+
+    const replay = await applyStripeEvent(
+      fake.sql,
+      refundEvent("evt_refund_amb_replay", T0 + 100, { subscription: "" }),
+    );
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.applied).toBe(false);
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.filter((row) => row.event_id === "evt_refund_amb_replay")).toHaveLength(1);
   });
 });

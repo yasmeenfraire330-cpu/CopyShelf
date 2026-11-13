@@ -41,15 +41,24 @@ async function signedUpUser(): Promise<PublicUser> {
  * Seed `count` generation rows for `userId` inside the same UTC day the real
  * counter reads against (`usageForSession` has no injectable clock on purpose —
  * the endpoint's allowance check is the one that takes `now`).
+ *
+ * Every row is clamped to today: a plain backwards spread from now crosses UTC
+ * midnight whenever the suite runs in the first hour of the UTC day (60 rows at
+ * one-minute spacing), and the counter would then honestly not count the rows
+ * that fell before midnight. The fixture only promises "inside today".
  */
 function seedGenerations(userId: string, count: number): void {
+  const dayStart = new Date();
+  dayStart.setUTCHours(0, 0, 0, 0);
+  const dayStartMs = dayStart.getTime();
   for (let index = 0; index < count; index += 1) {
+    const createdAt = Math.max(dayStartMs, Date.now() - index * 60_000);
     fake.generations.push({
       id: `seed-${String(index)}`,
       user_id: userId,
       inputs: {},
       outputs: {},
-      created_at: new Date(Date.now() - index * 60_000).toISOString(),
+      created_at: new Date(createdAt).toISOString(),
     });
   }
 }

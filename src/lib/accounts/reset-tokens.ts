@@ -26,6 +26,19 @@ import { SITE_URL } from "~/lib/social";
 /** How long an emailed reset link stays valid: 60 minutes. */
 export const RESET_TTL_MS = 60 * 60 * 1000;
 
+/**
+ * How long a checkout claim link stays valid: 24 hours.
+ *
+ * A buyer acts minutes after paying, but not always — the email can sit in a
+ * spam folder or be read the next morning. The reset flow's 60 minutes is
+ * tuned to a reset someone just requested; a claim link for an account the
+ * buyer did not create themselves gets a full day, while staying far tighter
+ * than the account's real exposure (the password is unset-able only through
+ * this one link, the token is single-use and stored only as a hash). Lives
+ * here next to RESET_TTL_MS so both link lifetimes are one constant each.
+ */
+export const CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
+
 export function newResetToken(): string {
   return crypto.randomBytes(32).toString("base64url");
 }
@@ -59,18 +72,23 @@ export type CreatedResetToken = { token: string; expiresAt: string };
 /**
  * Mint a reset token for an account, first deleting any token still outstanding
  * for that user — "send me another email" invalidates the earlier link.
+ *
+ * `ttlMs` defaults to the reset flow's 60 minutes; the checkout-provisioning
+ * claim email passes CLAIM_TTL_MS (24 hours) for the same single-use machinery
+ * with a longer window.
  */
 export async function createResetToken(
   db: Sql,
   userId: string,
   now: number = Date.now(),
+  ttlMs: number = RESET_TTL_MS,
 ): Promise<CreatedResetToken> {
   await db`
     delete from password_resets where user_id = ${userId}
   `;
 
   const token = newResetToken();
-  const expiresAt = new Date(now + RESET_TTL_MS);
+  const expiresAt = new Date(now + ttlMs);
   await db`
     insert into password_resets (token_hash, user_id, created_at, expires_at)
     values (${hashResetToken(token)}, ${userId}, ${new Date(now).toISOString()}::timestamptz, ${expiresAt.toISOString()}::timestamptz)

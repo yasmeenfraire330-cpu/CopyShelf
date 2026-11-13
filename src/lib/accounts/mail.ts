@@ -75,3 +75,54 @@ export async function sendPasswordResetEmail({ to, resetLink }: OutgoingResetEma
     );
   }
 }
+
+export type OutgoingClaimEmail = { to: string; claimLink: string };
+
+/**
+ * Send the claim email for an account the webhook just provisioned from a
+ * confirmed payment — same provider, same sender rules, same throw-on-failure
+ * contract as sendPasswordResetEmail. The link is the same single-use reset
+ * machinery; the wording names it as finishing the account setup, because the
+ * recipient never asked for a reset — they paid.
+ */
+export async function sendClaimAccountEmail({ to, claimLink }: OutgoingClaimEmail): Promise<void> {
+  const apiKey = process.env[MAIL_SECRET_ENV];
+  if (!apiKey) {
+    throw new Error(
+      `outbound email is not configured: set the ${MAIL_SECRET_ENV} secret (Settings → Secrets) to enable claim-link delivery`,
+    );
+  }
+
+  const response = await fetch(RESEND_ENDPOINT, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      from: process.env[MAIL_FROM_ENV] || DEFAULT_FROM,
+      to: [to],
+      subject: "Finish setting up your CopyShelf account",
+      text: [
+        "Thanks for your CopyShelf Pro payment — your account is ready.",
+        "",
+        "We created it for the email you paid with. Finish setting it up by choosing a password here (the link works once and expires in 24 hours):",
+        claimLink,
+        "",
+        "If you didn't make this payment, ignore this email — nothing else is needed and no one can sign in without this link.",
+      ].join("\n"),
+      html: [
+        '<p style="margin:0 0 12px">Thanks for your CopyShelf Pro payment — your account is ready.</p>',
+        '<p style="margin:0 0 12px">We created it for the email you paid with. <a href="' + claimLink + '">Finish setting it up</a> by choosing a password — the link works once and expires in 24 hours.</p>',
+        '<p style="margin:0;color:#64748b">If you didn\'t make this payment, ignore this email — nothing else is needed and no one can sign in without this link.</p>',
+      ].join(""),
+    }),
+  });
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new Error(
+      `the mail provider rejected the message: HTTP ${String(response.status)}${detail ? ` — ${detail.slice(0, 200)}` : ""}`,
+    );
+  }
+}

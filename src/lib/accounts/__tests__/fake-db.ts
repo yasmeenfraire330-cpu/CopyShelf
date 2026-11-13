@@ -61,6 +61,34 @@ export class FakeDb {
     if (text.startsWith("create ") || text.startsWith("alter ")) return [];
 
     // --- users -------------------------------------------------------------
+    if (
+      text.startsWith(
+        "insert into users (email, password_hash, is_pro, stripe_customer_id, stripe_subscription_id)",
+      )
+    ) {
+      // Checkout provisioning (provisioning.ts): one statement that inserts the
+      // Pro account with the event's Stripe ids and reports a lost race as an
+      // empty result — `on conflict (lower(email)) do nothing`.
+      const email = String(values[0]);
+      const passwordHash = String(values[1]);
+      const customerId = values[2] == null ? null : String(values[2]);
+      const subscriptionId = values[3] == null ? null : String(values[3]);
+      if (this.users.some((user) => String(user.email).toLowerCase() === email.toLowerCase())) {
+        return [];
+      }
+      const row: Row = {
+        id: this.id(),
+        email,
+        password_hash: passwordHash,
+        is_pro: true,
+        stripe_customer_id: customerId,
+        stripe_subscription_id: subscriptionId,
+        created_at: new Date().toISOString(),
+      };
+      this.users.push(row);
+      return [{ id: row.id }];
+    }
+
     if (text.startsWith("insert into users")) {
       const email = String(values[0]);
       const passwordHash = String(values[1]);
@@ -150,6 +178,51 @@ export class FakeDb {
       return matched.map((user) => ({ id: user.id, email: user.email }));
     }
 
+    if (text.startsWith("select id, email, stripe_subscription_id from users where ")) {
+      // charge.refunded candidate read, one branch per matching anchor. The
+      // handler reads candidates, applies the preservation filter, then clears
+      // by id — these selects just report who the anchors match.
+      if (text.includes("where stripe_customer_id = ?")) {
+        const customerId = String(values[0]);
+        return this.users
+          .filter((user) => user.stripe_customer_id === customerId)
+          .map((user) => ({
+            id: user.id,
+            email: user.email,
+            stripe_subscription_id: user.stripe_subscription_id ?? null,
+          }));
+      }
+      if (text.includes("where stripe_subscription_id = ?")) {
+        const subscriptionId = String(values[0]);
+        return this.users
+          .filter((user) => user.stripe_subscription_id === subscriptionId)
+          .map((user) => ({
+            id: user.id,
+            email: user.email,
+            stripe_subscription_id: user.stripe_subscription_id ?? null,
+          }));
+      }
+      const email = String(values[0]).toLowerCase();
+      return this.users
+        .filter((user) => String(user.email).toLowerCase() === email)
+        .map((user) => ({
+          id: user.id,
+          email: user.email,
+          stripe_subscription_id: user.stripe_subscription_id ?? null,
+        }));
+    }
+
+    if (text.startsWith("update users set is_pro = false where id = ?")) {
+      // charge.refunded clearing one preserved-filtered account by primary
+      // key. The stored Stripe ids are never touched: the subscription
+      // survives a refund and a renewal invoice re-grants against them.
+      const userId = String(values[0]);
+      const user = this.users.find((candidate) => candidate.id === userId);
+      if (!user) return [];
+      user.is_pro = false;
+      return [{ id: user.id, email: user.email }];
+    }
+
     // --- stripe_events (durable webhook log) --------------------------------
     if (text.startsWith("select id from stripe_events where event_id = ?")) {
       const eventId = String(values[0]);
@@ -160,14 +233,21 @@ export class FakeDb {
 
     if (
       text.startsWith(
-        "select subscription_id, customer_id, email, event_created from stripe_events where type = ? and (",
+        "select subscription_id, customer_id, email, event_created from stripe_events where type in (",
       )
     ) {
-      // Ordering-guard query, grant side (values: type, sub, cus, email).
-      const [type, subscriptionId, customerId, email] = values;
+      // Ordering-guard query, shared shape on both sides (values: sub, cus,
+      // email); which event types the guard covers is a literal in the
+      // statement text: the grant side fails grants against recorded
+      // deletions AND refunds, the revocation side fails deletions/refunds
+      // against recorded grants.
+      const [subscriptionId, customerId, email] = values;
+      const revocationTypes = ["customer.subscription.deleted", "charge.refunded"];
+      const grantTypes = ["checkout.session.completed", "invoice.paid", "invoice.payment_succeeded"];
+      const types = text.includes("'charge.refunded'") ? revocationTypes : grantTypes;
       return this.stripeEvents.filter(
         (row) =>
-          row.type === type &&
+          types.includes(String(row.type)) &&
           ((subscriptionId != null && row.subscription_id === subscriptionId) ||
             (customerId != null && row.customer_id === customerId) ||
             (email != null && row.email === email)),
@@ -175,20 +255,24 @@ export class FakeDb {
     }
 
     if (
-      text.startsWith(
-        "select subscription_id, customer_id, email, event_created from stripe_events where type in (",
-      )
+      text.startsWith("select type, subscription_id, event_created from stripe_events where (")
     ) {
-      // Ordering-guard query, deletion side (values: sub, cus, email); the
-      // grant types are literals in the statement.
-      const [subscriptionId, customerId, email] = values;
+      // Refund-side "another active entitlement" scan: grants, deletions and
+      // refunds anchored to the refund's customer/email (values: deletion
+      // type, refund type, cus, email). Which per-subscription rows are
+      // active is decided in the handler, not here.
+      const customerId = values[2] == null ? null : String(values[2]);
+      const email = values[3] == null ? null : String(values[3]);
       return this.stripeEvents.filter(
         (row) =>
-          ["checkout.session.completed", "invoice.paid", "invoice.payment_succeeded"].includes(
-            String(row.type),
-          ) &&
-          ((subscriptionId != null && row.subscription_id === subscriptionId) ||
-            (customerId != null && row.customer_id === customerId) ||
+          [
+            "checkout.session.completed",
+            "invoice.paid",
+            "invoice.payment_succeeded",
+            "customer.subscription.deleted",
+            "charge.refunded",
+          ].includes(String(row.type)) &&
+          ((customerId != null && row.customer_id === customerId) ||
             (email != null && row.email === email)),
       );
     }
