@@ -10,7 +10,9 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "CopyShelf" },
+      // No default <title> here: every real route sets its own, and a root
+      // default would render before a not-found page's hoisted title (the
+      // browser shows the FIRST <title>), leaving the 404 with the wrong one.
     ],
     links: [
       { rel: "stylesheet", href: appCss },
