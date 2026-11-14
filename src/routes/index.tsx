@@ -601,15 +601,7 @@ function Home() {
                       </p>
                       <p className="mt-1.5 text-sm leading-relaxed text-emerald-800/90 dark:text-emerald-300/90">
                         Your plan is active{pricingSession?.user?.email ? ` for ${pricingSession.user.email}` : ""} —
-                        saved history and the higher daily allowance are switched on. One subscription per
-                        account: to switch plans or cancel, write to{" "}
-                        <a
-                          href="mailto:copyshelf-efd740c8@ctomail.io"
-                          className="font-semibold underline underline-offset-2 hover:text-emerald-900 dark:hover:text-emerald-100"
-                        >
-                          copyshelf-efd740c8@ctomail.io
-                        </a>{" "}
-                        and the change happens with no double billing and no gap in your access.
+                        saved history and the higher daily allowance are switched on.
                       </p>
                       <a
                         href="/history"
