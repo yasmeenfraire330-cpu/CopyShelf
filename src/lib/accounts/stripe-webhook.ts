@@ -5,6 +5,7 @@ import { isValidEmail, normalizeEmail } from "./users";
 import { ensureSchema } from "./schema";
 import { provisionProAccount, type ProvisionResult } from "./provisioning";
 import { sendClaimAccountEmail } from "./mail";
+import { redactResetLink } from "./reset-tokens";
 
 /**
  * Stripe webhook for CopyShelf Pro: turns Stripe's word into the `is_pro` flag.
@@ -550,7 +551,7 @@ async function provisionOnGrant(
       `[copyshelf] Stripe webhook provisioned ${anchors.email} as Pro but the claim email was NOT sent — the account exists and is Pro regardless; the buyer can also reach it via forgot-password.`,
       error,
     );
-    console.log(`[copyshelf] claim link (delivery pending): ${outcome.claimLink}`);
+    console.log(`[copyshelf] claim link (delivery pending): ${redactResetLink(outcome.claimLink)}`);
   }
 
   await recordStripeEvent(db, eventId, type, anchors, created);

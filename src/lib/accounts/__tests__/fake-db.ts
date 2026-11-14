@@ -393,6 +393,46 @@ export class FakeDb {
     }
 
     // --- login_attempts (login rate limiting, see login-guard.ts) -----------
+    // Reset-guard check (reset-guard.ts): both counters over kind='reset' rows
+    // only (values: email, emailCutoff, email, emailCutoff, ip, ipCutoff, ip,
+    // ipCutoff — same positions as the sign-in counter). Must be matched before
+    // the sign-in check below: both statements share its prefix and the email
+    // alias, and differ in the kind literal.
+    if (
+      text.startsWith("select (select count(*)::int from login_attempts") &&
+      text.includes("kind = 'reset'")
+    ) {
+      const email = String(values[0]).toLowerCase();
+      const emailCutoff = asTime(values[1]);
+      const ip = values[4] == null ? null : String(values[4]);
+      const ipCutoff = asTime(values[5]);
+      const emailRequestRows = this.loginAttempts.filter(
+        (row) =>
+          String(row.kind) === "reset" &&
+          String(row.email).toLowerCase() === email &&
+          asTime(row.attempted_at) > emailCutoff,
+      );
+      const ipRequestRows =
+        ip == null
+          ? []
+          : this.loginAttempts.filter(
+              (row) =>
+                String(row.kind) === "reset" && row.ip === ip && asTime(row.attempted_at) > ipCutoff,
+            );
+      return [
+        {
+          email_requests: emailRequestRows.length,
+          oldest_email_request: emailRequestRows.length
+            ? new Date(Math.min(...emailRequestRows.map((row) => asTime(row.attempted_at)))).toISOString()
+            : null,
+          ip_requests: ipRequestRows.length,
+          oldest_ip_request: ipRequestRows.length
+            ? new Date(Math.min(...ipRequestRows.map((row) => asTime(row.attempted_at)))).toISOString()
+            : null,
+        },
+      ];
+    }
+
     // Guard check for sign-in: email and IP counters in one statement
     // (values: email, emailCutoff, email again, emailCutoff again, ip,
     // ipCutoff, ip again, ipCutoff again). Identified by the email alias,
@@ -467,13 +507,15 @@ export class FakeDb {
     }
 
     if (text.startsWith("insert into login_attempts")) {
-      const [email, ip, success, attemptedAt] = values;
+      const [email, ip, success, attemptedAt, kind] = values;
       const row: Row = {
         id: this.nextId++,
         email: email == null ? null : String(email),
         ip: ip == null ? null : String(ip),
         success: success === true,
         attempted_at: String(attemptedAt),
+        // Real schema default 'signin': only reset-guard names a kind.
+        kind: kind == null ? "signin" : String(kind),
       };
       this.loginAttempts.push(row);
       return [];

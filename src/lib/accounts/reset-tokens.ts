@@ -67,6 +67,34 @@ export function buildResetLink(token: string, base: string = resetLinkBase()): s
   return `${base.replace(/\/+$/, "")}/reset?token=${encodeURIComponent(token)}`;
 }
 
+/**
+ * How many leading token characters a "delivery pending" server log may keep
+ * before the redaction ellipsis (F6). Eight base64url characters of a 32-byte
+ * token leave ~48 bits of entropy — a log line can never be replayed as a link
+ * — while still enough for a human to tell two pending links apart.
+ */
+export const RESET_LOG_TOKEN_CHARS = 8;
+
+/**
+ * Redact a reset (or claim) link for server logs: keep the shape — domain,
+ * path, that a token exists — but keep only the first RESET_LOG_TOKEN_CHARS
+ * characters of the token, then an ellipsis. The raw token is emailed once and
+ * never meant for logs; anything logging a full link turns every log reader
+ * and log store into a bearer of the account.
+ */
+export function redactResetLink(link: string): string {
+  try {
+    const url = new URL(link);
+    const token = url.searchParams.get("token");
+    if (token) url.searchParams.set("token", `${token.slice(0, RESET_LOG_TOKEN_CHARS)}…`);
+    return url.toString();
+  } catch {
+    // Not a parseable URL: reveal none of it. The caller logs the failure
+    // separately, so the operator never needs the link itself.
+    return "…";
+  }
+}
+
 export type CreatedResetToken = { token: string; expiresAt: string };
 
 /**

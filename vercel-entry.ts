@@ -11,6 +11,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import handler from "./dist/server/server.js";
+import { withSecurityHeaders } from "./src/lib/security-headers";
 
 // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the built server entry default-exports a fetch handler, and the dist import is untyped.
 const fetchHandler = handler as {
@@ -45,7 +46,9 @@ export default async function vercelHandler(
   res: ServerResponse
 ): Promise<void> {
   try {
-    const webRes = await fetchHandler.fetch(toWebRequest(req));
+    // Same security-header set serve.ts stamps on (audit B1): this adapter is a
+    // second serving layer for the same app and must not ship responses without it.
+    const webRes = withSecurityHeaders(await fetchHandler.fetch(toWebRequest(req)));
     res.statusCode = webRes.status;
     webRes.headers.forEach((value, key) => res.setHeader(key, value));
     if (webRes.body) {

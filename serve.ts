@@ -10,6 +10,7 @@
 // the takeover works across user boundaries.
 import handler from "./dist/server/server.js";
 import { STRIPE_WEBHOOK_PATH, handleStripeWebhookRequest } from "./src/lib/accounts/stripe-webhook";
+import { withSecurityHeaders } from "./src/lib/security-headers";
 
 // Pinned, NOT read from the environment. The published preview URL
 // (<label>.<PUBLIC_SITE_DOMAIN>) is reverse-proxied to 0.0.0.0:3000 inside the
@@ -49,19 +50,24 @@ const takeOverPort = async (): Promise<void> => {
     idleTimeout: IDLE_TIMEOUT,
     async fetch(req) {
       const { pathname } = new URL(req.url);
+      // Every response this server returns — webhook, static asset, SSR page —
+      // leaves through withSecurityHeaders (audit B1): the app's serving layer
+      // is the one place that can stamp the whole surface.
+      const secure = (response: Response): Response => withSecurityHeaders(response);
       // Stripe's webhook is raw HTTP, outside the app: signature verification
       // needs exactly the bytes Stripe signed, and this TanStack Start build
       // has no file-based API routes. Logic lives in src/lib/accounts/stripe-webhook.ts.
       if (pathname === STRIPE_WEBHOOK_PATH) {
-        if (req.method === "POST") return handleStripeWebhookRequest(req);
-        return new Response("Method not allowed", { status: 405 });
+        if (req.method === "POST") return secure(handleStripeWebhookRequest(req));
+        return secure(new Response("Method not allowed", { status: 405 }));
       }
       if (pathname !== "/") {
         const file = Bun.file(CLIENT_DIR + pathname);
-        if (await file.exists()) return new Response(file);
+        if (await file.exists()) return secure(new Response(file));
       }
       // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the built server entry default-exports a Bun fetch handler, and the dist import is untyped.
-      return (handler as { fetch: (r: Request) => Response | Promise<Response> }).fetch(req);
+      const response = await (handler as { fetch: (r: Request) => Response | Promise<Response> }).fetch(req);
+      return secure(response);
     },
   });
 };

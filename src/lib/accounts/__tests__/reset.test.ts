@@ -8,7 +8,7 @@ import {
   requestPasswordResetUser,
   verifyResetTokenUser,
 } from "../reset-flow";
-import { buildResetLink, consumeResetToken, hashResetToken, RESET_TTL_MS } from "../reset-tokens";
+import { buildResetLink, consumeResetToken, hashResetToken, RESET_LOG_TOKEN_CHARS, RESET_TTL_MS, redactResetLink } from "../reset-tokens";
 import { ensureSchema, resetSchemaCache } from "../schema";
 import { createSession } from "../sessions";
 import { MESSAGES, signInUser, signUpUser } from "../users";
@@ -271,6 +271,32 @@ describe("anti-enumeration posture", () => {
       expect(madeUp.message).toBe(RESET_MESSAGES.linkInvalid);
       expect(missing.message).toBe(RESET_MESSAGES.linkInvalid);
     }
+  });
+});
+
+describe("link redaction in server logs (F6)", () => {
+  test("the delivery-pending log line keeps only the first 8 token characters", () => {
+    const link = buildResetLink("abcd1234efgh5678ijkl9012mnop3456qrstuvwx");
+    const redacted = redactResetLink(link);
+
+    expect(RESET_LOG_TOKEN_CHARS).toBe(8);
+    // The ellipsis is percent-encoded when the URL is re-serialised.
+    expect(redacted.startsWith("https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/reset?token=abcd1234%E2%80%A6")).toBe(
+      true,
+    );
+    // Nothing beyond the first eight characters survives.
+    expect(redacted).not.toContain("efgh5678");
+  });
+
+  test("the full token never survives redaction, whatever its length", () => {
+    const token = "QkFhY2dfaGlqbG1ub3BxcnN0dXZ3eHl6MDEyMzQ1Njc4OQ"; // 46 chars, the real shape's scale
+    const redacted = redactResetLink(buildResetLink(token));
+    expect(redacted).not.toContain("aGlqbG1ub3B");
+    expect(redacted).toContain("/reset?token=QkFhY2df%E2%80%A6");
+  });
+
+  test("a non-URL redacts to nothing usable", () => {
+    expect(redactResetLink("not a url at all")).toBe("…");
   });
 });
 

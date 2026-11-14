@@ -53,7 +53,10 @@ export type GenerationFailure = {
 
 export type GenerationResult = GenerationSuccess | GenerationFailure;
 
-export type ConfigStatus = { configured: boolean; model: string | null };
+/** What the browser may know about the writing service: only whether it is switched on.
+ *  The model name stays server-side (F6) — it names the infrastructure, and the
+ *  visitor-facing UI never displayed it. */
+export type ConfigStatus = { configured: boolean };
 
 const DEFAULT_MODEL = "gpt-4o-mini";
 const MAX_ATTEMPTS = 2; // one initial call plus one retry
@@ -102,7 +105,7 @@ export const getGeneratorStatus = createServerFn({ method: "GET" }).handler(
     const endpoint = process.env.OPENLLM_ENDPOINT?.trim();
     const key = process.env.OPENLLM_API_KEY?.trim();
     const configured = Boolean(endpoint && key);
-    return { configured, model: configured ? resolveModel() : null };
+    return { configured };
   },
 );
 

@@ -258,7 +258,7 @@ function errorToFailure(error: unknown): GenerationFailure {
 
 export function Generator() {
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
-  const [status, setStatus] = useState<{ configured: boolean; model: string | null } | null>(null);
+  const [status, setStatus] = useState<{ configured: boolean } | null>(null);
   const [statusError, setStatusError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<CopyBlocks | null>(null);
