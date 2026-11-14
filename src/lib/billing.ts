@@ -28,3 +28,34 @@ export const getBillingStatus = createServerFn({ method: "GET" }).handler(
     return { paymentLinkUrl, yearlyLinkUrl };
   },
 );
+
+/**
+ * What the pricing card's action area shows for the current visitor
+ * (2026-11-13 billing-safety fix, finding 2): a signed-in customer holding an
+ * active Pro subscription is NEVER shown a second buy affordance — the
+ * entitlement rule is one active paid subscription per customer, and Stripe's
+ * hosted payment links cannot refuse a second purchase. The card therefore
+ * shows their plan instead of the checkout buttons.
+ *
+ *   - "loading" — the session has not resolved yet. No buy affordance is
+ *     rendered: a Pro holder must not briefly see a buy button during the
+ *     session round-trip.
+ *   - "active" — signed in with an active Pro subscription. The card shows
+ *     their plan; switching is not offered self-serve (see the billing-fixes
+ *     report) — plan changes go through the documented support process, which
+ *     keeps exactly one subscription in existence.
+ *   - "buy" — everyone else: the normal checkout buttons.
+ *
+ * Pure so the decision is unit-testable; the route renders from this state.
+ */
+export type ProPlanActionState = "loading" | "active" | "buy";
+
+export function proPlanActionState(args: {
+  sessionLoading: boolean;
+  signedIn: boolean;
+  isPro: boolean;
+}): ProPlanActionState {
+  if (args.sessionLoading) return "loading";
+  if (args.signedIn && args.isPro) return "active";
+  return "buy";
+}

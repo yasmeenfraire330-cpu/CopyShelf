@@ -8,7 +8,7 @@ import { AccountMenu } from "~/components/AccountMenu";
 import { GUIDES } from "~/lib/guides";
 import { SITE_URL, socialMeta } from "~/lib/social";
 import { currentUser, type SessionState } from "~/lib/accounts/server";
-import { getBillingStatus } from "~/lib/billing";
+import { getBillingStatus, proPlanActionState } from "~/lib/billing";
 import { LivingLogo } from "~/components/LivingLogo";
 
 const PAGE_TITLE = "CopyShelf — Turn product notes into listing copy";
@@ -153,6 +153,13 @@ function Home() {
   const [paymentLinkUrl, setPaymentLinkUrl] = useState<string | null | undefined>(undefined);
   /** Same lifecycle as paymentLinkUrl, for the optional yearly checkout link. */
   const [yearlyLinkUrl, setYearlyLinkUrl] = useState<string | null | undefined>(undefined);
+  /**
+   * The visitor's session for the pricing card (undefined = still resolving).
+   * 2026-11-13 billing-safety fix (finding 2): a signed-in Pro holder must
+   * never be shown a second buy affordance, so the card waits for this to
+   * resolve — no buy buttons render until the session state is known.
+   */
+  const [pricingSession, setPricingSession] = useState<SessionState | null | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -173,6 +180,28 @@ function Home() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    currentUser()
+      .then((state) => {
+        if (!cancelled) setPricingSession(state);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPricingSession({ signedIn: false, user: null, accountsAvailable: false });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const proPlanAction = proPlanActionState({
+    sessionLoading: pricingSession === undefined,
+    signedIn: pricingSession?.signedIn === true,
+    isPro: pricingSession?.user?.isPro === true,
+  });
 
   // One-time welcome banner: shown when the visitor arrives with ?welcome=1,
   // then the param is removed from the address bar so a later refresh or a
@@ -557,7 +586,43 @@ function Home() {
                   ))}
                 </ul>
                 <div className="mt-6 flex flex-col">
-                  {paymentLinkUrl ? (
+                  {proPlanAction === "active" ? (
+                    // 2026-11-13 billing-safety fix (finding 2): a signed-in
+                    // Pro holder sees their plan — never a second buy
+                    // affordance. Exactly one active subscription per
+                    // customer; plan changes go through the documented
+                    // cancellation-and-switch process, not a second checkout.
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 dark:border-emerald-400/30 dark:bg-emerald-500/10">
+                      <p className="flex items-center gap-2 text-sm font-semibold text-emerald-800 dark:text-emerald-200">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} className="h-4 w-4" aria-hidden>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                        </svg>
+                        You're on CopyShelf Pro
+                      </p>
+                      <p className="mt-1.5 text-sm leading-relaxed text-emerald-800/90 dark:text-emerald-300/90">
+                        Your plan is active{pricingSession?.user?.email ? ` for ${pricingSession.user.email}` : ""} —
+                        saved history and the higher daily allowance are switched on.
+                      </p>
+                      <a
+                        href="/history"
+                        className="mt-3 inline-flex items-center justify-center rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+                      >
+                        Open your saved history
+                      </a>
+                    </div>
+                  ) : proPlanAction === "loading" ? (
+                    // Session still resolving: no buy affordance renders at all
+                    // (a Pro holder must not briefly see one during the check).
+                    <button
+                      type="button"
+                      disabled
+                      aria-disabled="true"
+                      aria-label="Checking your CopyShelf plan"
+                      className="inline-flex cursor-wait items-center justify-center gap-2 rounded-xl bg-emerald-600/40 px-5 py-3 text-sm font-semibold text-white dark:bg-emerald-500/30"
+                    >
+                      Checking your plan…
+                    </button>
+                  ) : paymentLinkUrl ? (
                     <a
                       href={paymentLinkUrl}
                       target="_blank"
@@ -587,7 +652,7 @@ function Home() {
                       )}
                     </>
                   )}
-                  {yearlyLinkUrl && paymentLinkUrl && (
+                  {proPlanAction === "buy" && yearlyLinkUrl && paymentLinkUrl && (
                     <a
                       href={yearlyLinkUrl}
                       target="_blank"

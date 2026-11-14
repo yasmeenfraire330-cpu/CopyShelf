@@ -43,15 +43,28 @@ import { redactResetLink } from "./reset-tokens";
  *   - checkout.session.completed        → is_pro = true  (matched by
  *     customer_details.email, lowercased) and the event's customer /
  *     subscription ids are recorded on the matched row. The grant only counts
- *     when the session payload itself says it completed and was paid.
+ *     when the session payload itself says it completed and was paid AND the
+ *     session is a subscription checkout (mode "subscription", or — for older
+ *     payloads without a mode field — a session carrying a subscription id;
+ *     2026-11-13 finding-4 fix: a one-off payment session never grants). A
+ *     grant on an account that already holds a DIFFERENT active subscription
+ *     is flagged (2026-11-13 finding-2 fix: hosted payment links cannot
+ *     prevent a second charging subscription; the boolean entitlement is
+ *     unchanged, the duplicate is logged for a dashboard refund).
  *   - invoice.paid / invoice.payment_succeeded → is_pro = true, same matching
  *     and id-recording as the checkout path, but only for invoices that belong
  *     to a subscription with a `paid` status (the renewal cycle emits these
  *     too, and this is the belt-and-suspenders path when
  *     checkout.session.completed was missed)
- *   - customer.subscription.deleted     → is_pro = false (matched by the stored
- *     Stripe customer/subscription id first — a real deletion event carries no
- *     email — falling back to the email when the event has one)
+ *   - customer.subscription.deleted     → ends THAT subscription's claim
+ *     (matched by the stored Stripe customer/subscription id first — a real
+ *     deletion event carries no email — falling back to the email when the
+ *     event has one). 2026-11-13 findings-1+3 fix: the deletion is judged per
+ *     subscription by its recorded cancellation time (a late delivery can no
+ *     longer be dropped as stale because a DIFFERENT subscription was bought
+ *     later), and Pro is never revoked while another active subscription
+ *     grant exists for the account — the refund path's preservation rule now
+ *     covers deletions too.
  *   - charge.refunded → a FULL refund (`amount_refunded >= amount`) clears
  *     is_pro, matched by the stored Stripe customer id first, then the stored
  *     subscription id, then the billing email — the same discipline as the
@@ -168,7 +181,9 @@ export type StripeEventResult =
         | "partial_refund"
         | "unreadable_refund"
         | "preserved_other_entitlement"
-        | "ambiguous_multi_subscription";
+        | "ambiguous_multi_subscription"
+        | "one_off_payment"
+        | "duplicate_subscription_grant";
       /** Present only when the grant provisioned a brand-new Pro account. */
       provisioned?: true;
       claimEmail?: string;
@@ -317,6 +332,14 @@ function toSeconds(value: unknown): number | null {
  * closed — when the ordering cannot be established the grant is not applied.
  * A grant strictly NEWER than a recorded refund is legitimate (the renewal
  * after a refunded payment), and the guard only ever blocks older grants.
+ *
+ * Per-subscription attribution (2026-11-13 billing-safety fix): a grant that
+ * NAMES its subscription is judged against revocations of that subscription —
+ * and against revocations that name none (an id-less refund or deletion cannot
+ * be pinned to a subscription, so it stays fail-closed against every grant it
+ * anchors to). A revocation that names a DIFFERENT subscription says nothing
+ * about this grant: cancelling the monthly must not block the yearly's renewal
+ * invoice, in either delivery order.
  */
 async function grantIsStale(
   db: Sql,
@@ -334,6 +357,10 @@ async function grantIsStale(
   if (rows.length === 0) return false;
   if (created === null) return true;
   for (const row of rows) {
+    const rowSubscription = typeof row.subscription_id === "string" ? row.subscription_id : "";
+    if (anchors.subscriptionId && rowSubscription && rowSubscription !== anchors.subscriptionId) {
+      continue;
+    }
     const deletedAt = toSeconds(row.event_created);
     if (deletedAt === null || created <= deletedAt) return true;
   }
@@ -348,6 +375,11 @@ async function grantIsStale(
  * treated as stale — the removal signal always applies, as it did before the
  * guard existed. Shared by the deletion and refund paths so their ordering
  * rules cannot drift apart.
+ *
+ * This is the UN-ATTRIBUTED guard: it judges by the anchors alone, so it is
+ * the right rule for a revocation that names no subscription (real charge
+ * payloads, degenerate deletions). A revocation that names its subscription
+ * is judged per subscription by `namedRevocationIsStale` below.
  */
 async function revocationIsStale(
   db: Sql,
@@ -364,6 +396,47 @@ async function revocationIsStale(
             or email = ${anchors.email || null})
   `;
   for (const row of rows) {
+    const grantedAt = toSeconds(row.event_created);
+    if (grantedAt !== null && grantedAt > created) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a revocation that NAMES its subscription is stale — judged by the
+ * recorded cancellation time against the grants OF THAT SUBSCRIPTION, never by
+ * delivery timing (2026-11-13 billing-safety fix for finding 3).
+ *
+ * Under the previous customer-level guard, a monthly cancellation created
+ * between the monthly and yearly grants but delivered after both was dropped
+ * as "stale" merely because the yearly grant is newer — the monthly stayed
+ * recorded as active and later ordering decisions depended on delivery luck.
+ * The fix: the deletion of subscription S can only be superseded by a grant
+ * FOR S strictly after it (or by an un-attributable, id-less grant — fail
+ * closed). A grant for a DIFFERENT subscription G ≠ S says nothing about S:
+ * buying the yearly does not un-cancel the monthly, and the monthly's own
+ * cancellation must apply whichever delivery order Stripe's retries produce.
+ *
+ * Shared by the deletion path (its events always name the subscription — the
+ * object IS the subscription) and by refunds whose payload names one.
+ */
+async function namedRevocationIsStale(
+  db: Sql,
+  anchors: EventAnchors,
+  created: number | null,
+): Promise<boolean> {
+  if (created === null) return false;
+  const rows = await db<Row>`
+    select subscription_id, customer_id, email, event_created
+      from stripe_events
+     where type in ('checkout.session.completed', 'invoice.paid', 'invoice.payment_succeeded')
+       and (subscription_id = ${anchors.subscriptionId || null}
+            or customer_id = ${anchors.customerId || null}
+            or email = ${anchors.email || null})
+  `;
+  for (const row of rows) {
+    const rowSubscription = typeof row.subscription_id === "string" ? row.subscription_id : "";
+    if (rowSubscription && rowSubscription !== anchors.subscriptionId) continue;
     const grantedAt = toSeconds(row.event_created);
     if (grantedAt !== null && grantedAt > created) return true;
   }
@@ -498,9 +571,13 @@ async function grantProByEmail(
  * for the paying email and hand the claim link to the mailer.
  *
  * Containment rules (the webhook never breaks here):
- *   - account creation failed → loud log, today's no-match outcome (the event
- *     is NOT recorded, so Stripe's redelivery — or a human resend — can still
- *     provision the buyer later);
+ *   - account creation failed → the event is NOT recorded and the handler
+ *     answers 5xx, so Stripe retries the delivery automatically (2026-11-13
+ *     billing-safety fix for finding 5: the old contained-200 left a paid
+ *     buyer without an account until a human read the logs). The retry is
+ *     idempotent — provisioning matches by email (`on conflict do nothing`)
+ *     and a redelivery against the now-existing account falls through to the
+ *     ordinary grant, so the buyer ends with exactly one account and Pro;
  *   - the account appeared while we worked (a concurrent sign-up, or a
  *     concurrent provisioning of the same event) → grant it through the
  *     ordinary account-exists path, no duplicate row, no second email;
@@ -532,10 +609,14 @@ async function provisionOnGrant(
     });
   } catch (error) {
     console.error(
-      `[copyshelf] Stripe webhook could not provision an account for the paying email — the event stays unrecorded so a redelivery can still provision it.`,
+      `[copyshelf] Stripe webhook could not provision an account for the paying email — the event stays unrecorded and the endpoint answers 5xx so Stripe retries the delivery automatically.`,
       error,
     );
-    return { ok: true, applied: true, matched: 0 };
+    return {
+      ok: false,
+      reason:
+        "account provisioning failed; the event was not recorded — Stripe will retry the delivery",
+    };
   }
 
   if (!outcome.created) {
@@ -590,6 +671,19 @@ async function applyGrantEvent(
     ) {
       return { ok: true, applied: false, matched: 0 };
     }
+    // 2026-11-13 billing-safety fix (finding 4): only a SUBSCRIPTION checkout
+    // grants Pro. A session whose payload declares any other mode (a one-off
+    // payment) is never an entitlement — it would have no renewal invoice and
+    // so no future revocation signal. For payloads old enough to omit `mode`,
+    // the subscription id on the session is the classifier; a session with
+    // neither a mode nor a subscription id cannot be pinned to a subscription
+    // and grants nothing. Rejected sessions are still acknowledged (200) so
+    // Stripe does not retry them forever.
+    const sessionMode = typeof object.mode === "string" ? object.mode : "";
+    const checkoutSubscriptionId = eventSubscriptionId(type, object);
+    if ((sessionMode && sessionMode !== "subscription") || (!sessionMode && !checkoutSubscriptionId)) {
+      return { ok: true, applied: false, matched: 0, note: "one_off_payment" };
+    }
     const email = eventEmail(object);
     if (!isValidEmail(email)) {
       // Nothing to match against — acknowledge so Stripe does not retry forever.
@@ -597,20 +691,31 @@ async function applyGrantEvent(
     }
     const anchors: EventAnchors = {
       customerId: eventCustomerId(object),
-      subscriptionId: eventSubscriptionId(type, object),
+      subscriptionId: checkoutSubscriptionId,
       email,
     };
     if (await grantIsStale(db, anchors, created)) {
       await recordStripeEvent(db, eventId, type, anchors, created);
       return { ok: true, applied: false, matched: 0, note: "stale_grant" };
     }
-    const rows = await grantProByEmail(db, anchors.email, anchors.customerId, anchors.subscriptionId);
+    // 2026-11-13 billing-safety fix (finding 2): detect a SECOND concurrent
+    // subscription on the same account. Stripe's hosted payment links create a
+    // new charging subscription on every completion and cannot enforce
+    // uniqueness — by the time this event arrives the money is already being
+    // charged, so refusing the grant would strand a paying customer. The
+    // entitlement stays the one boolean; the duplicate is flagged (the caller
+    // logs it loudly) so it can be refunded in Stripe's dashboard while the
+    // refund handling preserves the surviving subscription.
+    const duplicateSubscription = await hasOtherActiveGrant(db, anchors, checkoutSubscriptionId);
+    const rows = await grantProByEmail(db, anchors.email, anchors.customerId, checkoutSubscriptionId);
     if (rows.length === 0) {
       // Nobody to grant: pay first, sign up later — provision the account.
       return provisionOnGrant(db, { anchors, eventId, type, created, sendClaimEmail });
     }
     await recordStripeEvent(db, eventId, type, anchors, created);
-    return { ok: true, applied: true, matched: rows.length };
+    return duplicateSubscription
+      ? { ok: true, applied: true, matched: rows.length, note: "duplicate_subscription_grant" }
+      : { ok: true, applied: true, matched: rows.length };
   }
 
   // A paid invoice only means Pro when it belongs to a subscription: the
@@ -640,14 +745,20 @@ async function applyGrantEvent(
     await recordStripeEvent(db, eventId, type, anchors, created);
     return { ok: true, applied: false, matched: 0, note: "stale_grant" };
   }
-  const rows = await grantProByEmail(db, anchors.email, anchors.customerId, anchors.subscriptionId);
+  // Same duplicate-subscription detection as the checkout path (finding 2):
+  // a renewal invoice never triggers it (it names the subscription it renews),
+  // but a missed-checkout invoice for a SECOND subscription does.
+  const duplicateInvoiceSubscription = await hasOtherActiveGrant(db, anchors, invoiceSubscription);
+  const rows = await grantProByEmail(db, anchors.email, anchors.customerId, invoiceSubscription);
   if (rows.length === 0) {
     // Same no-account branch as the checkout path: a missed checkout event
     // must not cost the buyer their Pro, either.
     return provisionOnGrant(db, { anchors, eventId, type, created, sendClaimEmail });
   }
   await recordStripeEvent(db, eventId, type, anchors, created);
-  return { ok: true, applied: true, matched: rows.length };
+  return duplicateInvoiceSubscription
+    ? { ok: true, applied: true, matched: rows.length, note: "duplicate_subscription_grant" }
+    : { ok: true, applied: true, matched: rows.length };
 }
 
 /**
@@ -879,7 +990,13 @@ async function applyRefundEvent(
 
   // A recorded grant strictly newer than this refund means the customer paid
   // again after the money went back; the refund must not clear that purchase.
-  if (await revocationIsStale(db, anchors, created)) {
+  // Named refunds (payloads that carry a subscription id) are judged per
+  // subscription — a newer grant for a DIFFERENT subscription does not make
+  // this refund stale; id-less refunds keep the un-attributed guard.
+  const refundStale = subscriptionId
+    ? await namedRevocationIsStale(db, anchors, created)
+    : await revocationIsStale(db, anchors, created);
+  if (refundStale) {
     await recordStripeEvent(db, eventId, REFUND_EVENT_TYPE, anchors, created);
     return { ok: true, applied: false, matched: 0, note: "stale_refund" };
   }
@@ -971,12 +1088,33 @@ async function applyRefundEvent(
 }
 
 /**
- * The deletion path. The stored subscription id is cleared together with the
- * flag (the subscription no longer exists), but only when the event's
- * subscription id is the one stored or absent — an unrelated id on the event
- * must not wipe a different subscription's id. The cleared account's email is
- * kept as the log row's anchor, so even an id-less replayed grant against this
- * account is caught by the ordering guard.
+ * The deletion path.
+ *
+ * Per-subscription attribution (2026-11-13 billing-safety fix, findings 1+3):
+ * a deletion event's object IS the subscription, so it always names what
+ * ended. Two rules follow, mirroring the refund path:
+ *
+ * 1. Ordering is judged by the recorded cancellation time against THAT
+ *    subscription's grants (`namedRevocationIsStale`) — never by delivery
+ *    timing against the customer's other subscriptions. A monthly
+ *    cancellation created between the monthly and yearly grants but delivered
+ *    after both is applied (it ends the monthly), not dropped as stale.
+ *
+ * 2. Pro is never revoked while another active subscription grant exists for
+ *    the account (`hasOtherActiveGrant`, the refund path's preservation
+ *    rule). Deleting one of two overlapping subscriptions ends only that
+ *    subscription's claim; the surviving subscription keeps the account Pro.
+ *    The deleted subscription's stored id is still retired (the subscription
+ *    no longer exists), but the flag survives. With no other active grant the
+ *    behaviour is the original one: the flag clears together with the stored
+ *    id.
+ *
+ * The deletion event usually has no email to fall back on; the cleared or
+ * preserved account's email is kept as the log row's anchor, so even an
+ * id-less replayed grant against this account is caught by the ordering
+ * guard. A degenerate payload without a subscription id keeps the old
+ * un-attributed behaviour (customer-level ordering guard, unconditional
+ * clear) — nothing about the account can be attributed per subscription.
  */
 async function applyDeletionEvent(
   db: Sql,
@@ -989,18 +1127,106 @@ async function applyDeletionEvent(
   const subscriptionId = eventSubscriptionId(DELETION_EVENT_TYPE, object);
   const anchors: EventAnchors = { customerId, subscriptionId, email };
 
-  if (await revocationIsStale(db, anchors, created)) {
+  const named = Boolean(subscriptionId);
+  const stale = named
+    ? await namedRevocationIsStale(db, anchors, created)
+    : await revocationIsStale(db, anchors, created);
+  if (stale) {
     await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
     return { ok: true, applied: false, matched: 0, note: "stale_deletion" };
   }
 
-  // Ids first: the deletion event usually has no email to fall back on. The
-  // `case` clears the stored subscription id when the event's subscription id
-  // is absent or matches the stored one; a different id on the event is left
-  // alone, because it belongs to a subscription this deletion says nothing
-  // about.
+  // Never revoke while another active subscription grant exists (finding 1):
+  // the paying customer keeps Pro through the surviving subscription, and the
+  // fail-safe direction stays toward them.
+  const otherActive = named ? await hasOtherActiveGrant(db, anchors, subscriptionId) : false;
+
+  // Ids first: the deletion event usually has no email to fall back on.
   if (customerId) {
-    const rows = await db<Row>`
+    const rows = otherActive
+      ? await db<Row>`
+        update users
+           set stripe_subscription_id = case
+             when ${subscriptionId || null}::text is not null
+               and stripe_subscription_id = ${subscriptionId || null}::text
+             then null
+             else stripe_subscription_id
+           end
+         where stripe_customer_id = ${customerId}
+         returning id, email
+      `
+      : await db<Row>`
+        update users
+           set is_pro = false,
+               stripe_subscription_id = case
+                 when ${subscriptionId || null}::text is null
+                   or stripe_subscription_id = ${subscriptionId || null}::text
+                 then null
+                 else stripe_subscription_id
+               end
+         where stripe_customer_id = ${customerId}
+         returning id, email
+      `;
+    if (rows.length > 0) {
+      await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, rows), created);
+      return {
+        ok: true,
+        applied: true,
+        matched: rows.length,
+        ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
+      };
+    }
+  }
+  if (subscriptionId) {
+    const rows = otherActive
+      ? await db<Row>`
+        update users
+           set stripe_subscription_id = null
+         where stripe_subscription_id = ${subscriptionId}
+         returning id, email
+      `
+      : await db<Row>`
+        update users
+           set is_pro = false,
+               stripe_subscription_id = null
+         where stripe_subscription_id = ${subscriptionId}
+         returning id, email
+      `;
+    if (rows.length > 0) {
+      await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, rows), created);
+      return {
+        ok: true,
+        applied: true,
+        matched: rows.length,
+        ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
+      };
+    }
+  }
+  // Fallback: the legacy path, when the event happens to carry an email.
+  if (!isValidEmail(email)) {
+    // Nothing to match against — acknowledge so Stripe does not retry forever.
+    // Still recorded: the ids are durable ordering state even with no account.
+    await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
+    return {
+      ok: true,
+      applied: false,
+      matched: 0,
+      ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
+    };
+  }
+  const rows = otherActive
+    ? await db<Row>`
+      update users
+         set stripe_subscription_id = case
+           when ${subscriptionId || null}::text is not null
+             and stripe_subscription_id = ${subscriptionId || null}::text
+           then null
+           else stripe_subscription_id
+         end
+       where lower(email) = ${email}
+       returning id, email
+    `
+    : await db<Row>`
       update users
          set is_pro = false,
              stripe_subscription_id = case
@@ -1009,48 +1235,16 @@ async function applyDeletionEvent(
                then null
                else stripe_subscription_id
              end
-       where stripe_customer_id = ${customerId}
+       where lower(email) = ${email}
        returning id, email
     `;
-    if (rows.length > 0) {
-      await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, rows), created);
-      return { ok: true, applied: true, matched: rows.length };
-    }
-  }
-  if (subscriptionId) {
-    const rows = await db<Row>`
-      update users
-         set is_pro = false,
-             stripe_subscription_id = null
-       where stripe_subscription_id = ${subscriptionId}
-       returning id, email
-    `;
-    if (rows.length > 0) {
-      await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, rows), created);
-      return { ok: true, applied: true, matched: rows.length };
-    }
-  }
-  // Fallback: the legacy path, when the event happens to carry an email.
-  if (!isValidEmail(email)) {
-    // Nothing to match against — acknowledge so Stripe does not retry forever.
-    // Still recorded: the ids are durable ordering state even with no account.
-    await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
-    return { ok: true, applied: false, matched: 0 };
-  }
-  const rows = await db<Row>`
-    update users
-       set is_pro = false,
-           stripe_subscription_id = case
-             when ${subscriptionId || null}::text is null
-               or stripe_subscription_id = ${subscriptionId || null}::text
-             then null
-             else stripe_subscription_id
-           end
-     where lower(email) = ${email}
-     returning id, email
-  `;
-  await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
-  return { ok: true, applied: true, matched: rows.length };
+  await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, rows), created);
+  return {
+    ok: true,
+    applied: rows.length > 0,
+    matched: rows.length,
+    ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
+  };
 }
 
 /** The event's email, or the email of the account the event matched. */
@@ -1175,7 +1369,15 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
       );
     } else if (result.ok && result.note === "preserved_other_entitlement") {
       console.log(
-        `[copyshelf] Stripe webhook recorded a full refund and preserved Pro — our records show another active entitlement for this customer.`,
+        `[copyshelf] Stripe webhook recorded a revocation and preserved Pro — our records show another active entitlement for this customer (only the named subscription's claim ended).`,
+      );
+    } else if (result.ok && result.note === "one_off_payment") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a checkout session that is NOT a subscription purchase (payment/one-off mode, or no subscription id) — Pro was NOT granted. If real money arrived on this session, refund or convert it in the Stripe dashboard; only subscription-mode checkouts are CopyShelf Pro.`,
+      );
+    } else if (result.ok && result.note === "duplicate_subscription_grant") {
+      console.error(
+        `[copyshelf] Stripe webhook granted Pro for a checkout on an account that ALREADY holds an active subscription — this payment started a SECOND charging subscription (hosted payment links cannot prevent this). The entitlement is one boolean, so the buyer is not double-entitled: refund the duplicate subscription in the Stripe dashboard (the refund handling preserves the surviving subscription) and point the buyer at the surviving plan.`,
       );
     } else if (result.ok && result.note === "ambiguous_multi_subscription") {
       const ids = result.ambiguous?.subscriptionIds ?? [];

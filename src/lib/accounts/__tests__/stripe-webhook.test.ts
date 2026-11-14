@@ -172,9 +172,18 @@ describe("applying events", () => {
       stripe_subscription_id: "sub_previous",
       created_at: new Date().toISOString(),
     });
+    // 2026-11-13 billing-safety fix (finding 4): a checkout session without a
+    // mode field needs its subscription id to classify as a subscription
+    // checkout; the coalesce behavior is unchanged (the ids already stored
+    // stay when the event carries none).
     const event = {
       type: "checkout.session.completed",
-      data: { object: { customer_details: { email: "merchant@example.com" } } },
+      data: {
+        object: {
+          mode: "subscription",
+          customer_details: { email: "merchant@example.com" },
+        },
+      },
     };
 
     const result = await applyStripeEvent(fake.sql, event);
@@ -676,7 +685,13 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
 
     const emailOnly = await applyStripeEvent(
       fake.sql,
-      checkoutEvent("evt_email_only", T0 + 50, { customer: "", subscription: "" }),
+      // Declares subscription mode but carries no ids (an older payload) — the
+      // 2026-11-13 mode gate passes it to the ordering guard, which blocks it.
+      checkoutEvent("evt_email_only", T0 + 50, {
+        mode: "subscription",
+        customer: "",
+        subscription: "",
+      }),
     );
     expect(emailOnly.ok).toBe(true);
     if (!emailOnly.ok) return;
@@ -787,14 +802,19 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
     await applyStripeEvent(fake.sql, checkoutEvent("evt_resub", T0 + 200, { subscription: "sub_reg_2" }));
     expect(fake.users[0]?.is_pro).toBe(true);
 
+    // 2026-11-13 findings-1+3 fix: the late deletion of sub_reg_1 is no longer
+    // dropped by the customer-level timing guard — it is applied per
+    // subscription (it ends sub_reg_1's own claim), and Pro survives because
+    // sub_reg_2 is an active entitlement (the finding-1 preservation rule).
+    // The safe outcome is unchanged: the newer resubscription keeps Pro.
     const lateDeletion = await applyStripeEvent(
       fake.sql,
       deletionEvent("evt_old_del", T0 + 100, { id: "sub_reg_1" }),
     );
     expect(lateDeletion.ok).toBe(true);
     if (!lateDeletion.ok) return;
-    expect(lateDeletion.applied).toBe(false);
-    expect(lateDeletion.note).toBe("stale_deletion");
+    expect(lateDeletion.applied).toBe(true);
+    expect(lateDeletion.note).toBe("preserved_other_entitlement");
     expect(fake.users[0]?.is_pro).toBe(true);
   });
 
@@ -963,15 +983,51 @@ describe("checkout provisioning (a confirmed payment with no account)", () => {
     expect(sentClaims).toHaveLength(0);
   });
 
-  test("an account-creation failure leaves the event unrecorded so a resend can retry", async () => {
+  test("an account-creation failure fails the delivery (5xx) so Stripe retries it", async () => {
     fake.failOn = /insert into users \(email, password_hash, is_pro/;
     const result = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_fail"), fakeMailer);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.matched).toBe(0);
+    // 2026-11-13 billing-safety fix (finding 5): the handler maps ok:false to
+    // a 5xx response, so Stripe retries the delivery automatically instead of
+    // leaving a paid buyer without an account until a human reads the logs.
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.reason).toContain("provisioning failed");
     expect(fake.users).toHaveLength(0);
     expect(sentClaims).toHaveLength(0);
     expect(fake.stripeEvents.some((row) => row.event_id === "evt_prov_fail")).toBe(false);
+  });
+
+  test("the retry after a provisioning failure recovers: one account, Pro granted, no duplicate", async () => {
+    // Finding 5's recovery path: the delivery failed (nothing recorded), then
+    // Stripe's automatic retry — the same event id — arrives once storage is
+    // healthy again. Provisioning matches by email, so the retry must end with
+    // exactly one account, Pro granted and one claim email, never a duplicate.
+    fake.failOn = /insert into users \(email, password_hash, is_pro/;
+    const failed = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_retry"), fakeMailer);
+    expect(failed.ok).toBe(false);
+    expect(fake.users).toHaveLength(0);
+
+    fake.failOn = null;
+    const retry = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_retry"), fakeMailer);
+    expect(retry.ok).toBe(true);
+    if (!retry.ok) return;
+    expect(retry.provisioned).toBe(true);
+    expect(fake.users).toHaveLength(1);
+    expect(fake.users[0]?.email).toBe("buyer@example.com");
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.users[0]?.stripe_customer_id).toBe("cus_buyer_1");
+    expect(fake.users[0]?.stripe_subscription_id).toBe("sub_buyer_1");
+    expect(sentClaims).toHaveLength(1);
+    expect(
+      fake.stripeEvents.filter((row) => row.event_id === "evt_prov_retry"),
+    ).toHaveLength(1);
+
+    // And a second redelivery after success is the ordinary idempotent no-op.
+    const replay = await applyStripeEvent(fake.sql, claimCheckoutEvent("evt_prov_retry"), fakeMailer);
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) return;
+    expect(replay.note).toBe("duplicate");
+    expect(fake.users).toHaveLength(1);
   });
 
   test("a lost provisioning race falls through to the ordinary grant of the existing account", async () => {
@@ -1372,10 +1428,15 @@ describe("multi-subscription refund ambiguity gate", () => {
 
   test("a second subscription that was already revoked does not create ambiguity", async () => {
     await grantTwoSubscriptions();
-    // The yearly subscription ended — its grant no longer counts as active.
+    // The yearly subscription ends. 2026-11-13 finding-1 fix: deleting it no
+    // longer revokes the whole account — the monthly is still an active
+    // entitlement, so Pro is preserved and only the yearly's claim is retired.
     await applyStripeEvent(fake.sql, deletionEvent("evt_del_yearly", T0 + 50, { id: "sub_yearly" }));
-    expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(true);
 
+    // The gate reads the durable log, not the flag: with the yearly grant
+    // revoked there, an id-less refund is attributed to the ONE remaining
+    // subscription and still clears Pro.
     const result = await applyStripeEvent(
       fake.sql,
       refundEvent("evt_refund_after_del", T0 + 100, { subscription: "" }),
@@ -1387,7 +1448,7 @@ describe("multi-subscription refund ambiguity gate", () => {
     expect(fake.users[0]?.is_pro).toBe(false);
   });
 
-  test("after an ambiguous refund, subscription.deleted for one sub still clears Pro (it names its subscription)", async () => {
+  test("after an ambiguous refund, subscription.deleted for one sub still applies (it names its subscription); the other entitlement keeps Pro", async () => {
     await grantTwoSubscriptions();
 
     const ambiguous = await applyStripeEvent(
@@ -1399,8 +1460,21 @@ describe("multi-subscription refund ambiguity gate", () => {
     expect(ambiguous.note).toBe("ambiguous_multi_subscription");
     expect(fake.users[0]?.is_pro).toBe(true);
 
-    // The deletion carries its own subscription id, so it is never ambiguous.
-    await applyStripeEvent(fake.sql, deletionEvent("evt_del_monthly", T0 + 150, { id: "sub_monthly" }));
+    // The deletion carries its own subscription id, so it is never ambiguous —
+    // it applies and ends the monthly's claim (2026-11-13 finding-1 fix: while
+    // the yearly subscription is still active, Pro survives it).
+    const deletion = await applyStripeEvent(
+      fake.sql,
+      deletionEvent("evt_del_monthly", T0 + 150, { id: "sub_monthly" }),
+    );
+    expect(deletion.ok).toBe(true);
+    if (!deletion.ok) return;
+    expect(deletion.applied).toBe(true);
+    expect(deletion.note).toBe("preserved_other_entitlement");
+    expect(fake.users[0]?.is_pro).toBe(true);
+
+    // And once the surviving subscription ends too, Pro clears.
+    await applyStripeEvent(fake.sql, deletionEvent("evt_del_yearly_last", T0 + 200, { id: "sub_yearly" }));
     expect(fake.users[0]?.is_pro).toBe(false);
   });
 
