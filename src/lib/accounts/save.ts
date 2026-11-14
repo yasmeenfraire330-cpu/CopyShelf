@@ -1,5 +1,4 @@
-import type { GenerationInput } from "~/lib/generator";
-import type { CopyBlocks } from "~/lib/generator";
+import type { CopyBlocks, GenerationInput } from "~/lib/tones";
 import type { Row, Sql } from "~/lib/accounts/types";
 import { toIso } from "~/lib/accounts/types";
 

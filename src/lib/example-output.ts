@@ -1,4 +1,4 @@
-import type { CopyBlocks, ToneId } from "~/lib/generator";
+import type { CopyBlocks, ToneId } from "~/lib/tones";
 
 /**
  * The fixed example shown on the landing page's "Example output" section.

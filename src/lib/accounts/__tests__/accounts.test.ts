@@ -13,7 +13,7 @@ import {
   userForSessionToken,
 } from "../sessions";
 import type { AuthSuccess, PublicUser } from "../types";
-import type { GenerationInput } from "~/lib/generator";
+import type { GenerationInput } from "~/lib/tones";
 import { normalizeEmail, signInUser, signUpUser } from "../users";
 
 /**
