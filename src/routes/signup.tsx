@@ -29,10 +29,10 @@ function SignUpPage() {
   return (
     <div className="min-h-dvh bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <header className="border-b border-slate-200/80 bg-white/85 dark:border-white/10 dark:bg-slate-950/80">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5">
           <a href="/" className="flex items-center gap-2">
             <LivingLogo />
-            <span className="text-base font-bold tracking-tight">CopyShelf</span>
+            <span className="text-sm font-bold tracking-tight sm:text-base">CopyShelf</span>
           </a>
           <AccountMenu compact />
         </div>

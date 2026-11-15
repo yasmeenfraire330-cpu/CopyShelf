@@ -31,7 +31,7 @@ if (!SECRET.startsWith("whsec_")) {
 console.log(TEST_MODE ? "mode: TEST (STRIPE_TEST_SECRET_KEY present; signing with STRIPE_TEST_WEBHOOK_SECRET)" : "mode: live");
 const WEBHOOK_URL = TEST_MODE
   ? "https://3e1ea26d4e607bfcfda390d3d90d53ce-dev.cto.site/api/stripe/webhook"
-  : "https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/api/stripe/webhook";
+  : "https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/api/stripe/webhook";
 const EMAIL = `qa.webhook+${Date.now()}@example.com`;
 const { createHmac } = await import("node:crypto");
 
