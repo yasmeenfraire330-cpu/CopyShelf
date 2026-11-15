@@ -8,8 +8,7 @@
 // member's `bun run publish` runs as their own user), so publish never collides
 // with an already-running server. Every sandbox user has passwordless sudo, so
 // the takeover works across user boundaries.
-import handler from "./dist/server/server.js";
-import { STRIPE_WEBHOOK_PATH, handleStripeWebhookRequest } from "./src/lib/accounts/stripe-webhook";
+import { STRIPE_WEBHOOK_PATH, handleStripeWebhookRequest, plainResponse } from "./src/lib/accounts/stripe-webhook";
 import { withSecurityHeaders } from "./src/lib/security-headers";
 
 // Pinned, NOT read from the environment. The published preview URL
@@ -30,6 +29,22 @@ const HOST = "0.0.0.0";
 const IDLE_TIMEOUT = 255;
 const CLIENT_DIR = `${import.meta.dir}/dist/client`;
 
+/**
+ * The built SSR handler (dist/server/server.js) exists only after `vite build`.
+ * Imported lazily and cached: the webhook dispatch below must be importable — and
+ * testable — before a build exists (the BUG-1 regression tests run against the
+ * sources), and the webhook path never touches this module. In production the
+ * first page request pays a one-off module load; afterwards the import cache
+ * makes it free.
+ */
+type SsrHandler = { fetch: (r: Request) => Response | Promise<Response> };
+let ssrHandler: SsrHandler | undefined;
+const getSsrHandler = async (): Promise<SsrHandler> => {
+  // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the built server entry default-exports a Bun fetch handler, and the dist import is untyped.
+  ssrHandler ??= (await import("./dist/server/server.js")).default as SsrHandler;
+  return ssrHandler;
+};
+
 // Free PORT regardless of which user owns the current listener. lsof runs under
 // sudo so it can see (and the kill can signal) a process owned by another user;
 // the loop waits for the socket to actually release before we bind.
@@ -40,6 +55,49 @@ const freePort =
   `kill $pids 2>/dev/null || true; sleep 0.2; ` +
   `done`;
 
+// Every response this server returns — webhook, static asset, SSR page —
+// leaves through withSecurityHeaders (audit B1): the app's serving layer is the
+// one place that can stamp the whole surface.
+const secure = (response: Response): Response => withSecurityHeaders(response);
+
+/**
+ * The full fetch dispatch, exported so the BUG-1 regression tests can bind it on
+ * an ephemeral port and drive real HTTP requests through the exact serving code
+ * production runs.
+ */
+export const handleRequest = async (req: Request): Promise<Response> => {
+  const { pathname } = new URL(req.url);
+  // Stripe's webhook is raw HTTP, outside the app: signature verification
+  // needs exactly the bytes Stripe signed, and this TanStack Start build
+  // has no file-based API routes. Logic lives in src/lib/accounts/stripe-webhook.ts.
+  if (pathname === STRIPE_WEBHOOK_PATH) {
+    if (req.method === "POST") {
+      // Await BEFORE wrapping: a bare handler promise handed to secure() reads
+      // as a Response with undefined .headers/.status — an empty 200 goes to
+      // Stripe while the real handler keeps running detached, and when the
+      // request stream is then torn down its aborted body read rejects
+      // UNHANDLED and Bun exits, killing every route (pre-deployment report
+      // 2026-11-14 §4, BUG-1). Awaiting restores the handler's own per-outcome
+      // responses (400 signature failure, 200 applied, 500 apply failure) and
+      // makes any unexpected rejection survivable: log it, answer 500, keep
+      // serving.
+      try {
+        return secure(await handleStripeWebhookRequest(req));
+      } catch (error) {
+        console.error("[copyshelf] Stripe webhook handler failed unexpectedly:", error);
+        return secure(plainResponse(500, "Webhook processing error."));
+      }
+    }
+    return secure(new Response("Method not allowed", { status: 405 }));
+  }
+  if (pathname !== "/") {
+    const file = Bun.file(CLIENT_DIR + pathname);
+    if (await file.exists()) return secure(new Response(file));
+  }
+  const response = await (await getSsrHandler()).fetch(req);
+  return secure(response);
+};
+
 // Free the port, then bind. Bun.serve throws EADDRINUSE synchronously when another
 // publish grabbed the port in the gap between freeing and binding.
 const takeOverPort = async (): Promise<void> => {
@@ -48,27 +106,7 @@ const takeOverPort = async (): Promise<void> => {
     port: PORT,
     hostname: HOST,
     idleTimeout: IDLE_TIMEOUT,
-    async fetch(req) {
-      const { pathname } = new URL(req.url);
-      // Every response this server returns — webhook, static asset, SSR page —
-      // leaves through withSecurityHeaders (audit B1): the app's serving layer
-      // is the one place that can stamp the whole surface.
-      const secure = (response: Response): Response => withSecurityHeaders(response);
-      // Stripe's webhook is raw HTTP, outside the app: signature verification
-      // needs exactly the bytes Stripe signed, and this TanStack Start build
-      // has no file-based API routes. Logic lives in src/lib/accounts/stripe-webhook.ts.
-      if (pathname === STRIPE_WEBHOOK_PATH) {
-        if (req.method === "POST") return secure(handleStripeWebhookRequest(req));
-        return secure(new Response("Method not allowed", { status: 405 }));
-      }
-      if (pathname !== "/") {
-        const file = Bun.file(CLIENT_DIR + pathname);
-        if (await file.exists()) return secure(new Response(file));
-      }
-      // eslint-disable-next-line @typescript-eslint/consistent-type-assertions -- the built server entry default-exports a Bun fetch handler, and the dist import is untyped.
-      const response = await (handler as { fetch: (r: Request) => Response | Promise<Response> }).fetch(req);
-      return secure(response);
-    },
+    fetch: handleRequest,
   });
 };
 
@@ -89,6 +127,10 @@ const bindRetryingRace = async (): Promise<void> => {
   await takeOverPort();
 };
 
-await bindRetryingRace();
-
-console.log(`team-site serving on http://${HOST}:${String(PORT)}`);
+// Bind only when serve.ts IS the entry point (`bun run start` / publish). The
+// BUG-1 regression tests import the dispatch above, and a top-level bind would
+// let a test run take over port 3000 from the real server.
+if (import.meta.main) {
+  await bindRetryingRace();
+  console.log(`team-site serving on http://${HOST}:${String(PORT)}`);
+}

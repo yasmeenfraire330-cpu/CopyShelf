@@ -1254,7 +1254,8 @@ function withMatchedEmail(anchors: EventAnchors, rows: Row[]): EventAnchors {
   return { ...anchors, email: normalizeEmail(matched) };
 }
 
-function plainResponse(status: number, body: string): Response {
+/** A bare text/plain response, no security headers — that layer is serve.ts's job. */
+export function plainResponse(status: number, body: string): Response {
   return new Response(body, {
     status,
     headers: { "content-type": "text/plain; charset=utf-8" },
@@ -1266,6 +1267,18 @@ function plainResponse(status: number, body: string): Response {
  * neon helper returns a fresh function per call). The handle is stateless.
  */
 let webhookDatabase: Sql | null = null;
+
+/**
+ * Test seam for the HTTP serving path: the BUG-1 regression tests drive the full
+ * `handleStripeWebhookRequest` (and serve.ts's dispatch around it) over real
+ * HTTP, so the handle `webhookSql()` builds must be the in-memory fake instead of
+ * the real Neon database. Pass `null` to clear the override and restore the
+ * production behaviour. Unit tests that call `applyStripeEvent` directly keep
+ * injecting the fake through its `db` parameter and never need this.
+ */
+export function setWebhookDatabaseForTests(db: Sql | null): void {
+  webhookDatabase = db;
+}
 
 async function webhookSql(): Promise<Sql> {
   if (!webhookDatabase) {
