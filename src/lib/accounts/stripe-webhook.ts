@@ -38,6 +38,12 @@ import { redactResetLink } from "./reset-tokens";
  *    decides whether its grant is fresh.
  * 3. The response body never carries event details, stack traces or
  *    configuration. Stripe only needs a status code; humans get a plain line.
+ * 4. Nothing cross-mode is ever applied (2026-11-16 audit, A3): the serving
+ *    layer knows which secret verified a delivery and rejects one whose
+ *    `livemode` flag contradicts that secret (live secret ↔ livemode:true,
+ *    test secret ↔ livemode:false) with a 400 — nothing applied, nothing
+ *    recorded. A payload without the flag is not a contradiction (real Stripe
+ *    envelopes always carry it).
  *
  * Events handled:
  *   - checkout.session.completed        → is_pro = true  (matched by
@@ -94,7 +100,10 @@ import { redactResetLink } from "./reset-tokens";
  *   - customer.subscription.updated with cancel_at_period_end is deliberately
  *     NOT handled: Pro stays through the paid-through period and is removed
  *     only when the subscription actually ends (the deleted event).
- * Any other type is acknowledged with 200 so Stripe does not retry it.
+ * Any other type is acknowledged with 200 so Stripe does not retry it — and
+ * since the 2026-11-16 audit (A2) it is also recorded once in the event log
+ * (customer/email anchors only), so every signature-accepted delivery is on
+ * the durable record and its redelivery dedups.
  */
 
 /** Stripe's own recommendation: reject replays older than five minutes. */
@@ -520,22 +529,41 @@ export async function applyStripeEvent(
 
   if (!object) return { ok: false, reason: "event carried no data object" };
 
+  const eventId = eventIdOf(shape);
+  const created = eventCreatedSeconds(shape);
+
   if (
     type !== "checkout.session.completed" &&
     type !== DELETION_EVENT_TYPE &&
     type !== REFUND_EVENT_TYPE &&
     !PAID_INVOICE_TYPES.has(type)
   ) {
+    // 2026-11-16 audit (A2): every signature-accepted delivery leaves a durable
+    // record, handled or not — the event log is the audit trail, and a
+    // redelivery of ANY accepted event dedups on it. The anchors are only the
+    // universally-defined customer/email fields: `object.id` means a different
+    // thing per type (an invoice id, a charge id, a subscription id), so it is
+    // never guessed into the subscription column, and rows of unhandled types
+    // stay inert to the ordering guards (every guard query filters by type).
+    if (eventId) {
+      const seen = await db<Row>`select id from stripe_events where event_id = ${eventId}`;
+      if (seen.length > 0) return { ok: true, applied: false, matched: 0, note: "duplicate" };
+      await recordStripeEvent(
+        db,
+        eventId,
+        type,
+        { customerId: eventCustomerId(object), subscriptionId: "", email: eventEmail(object) },
+        created,
+      );
+    }
     return { ok: true, applied: false, matched: 0 };
   }
 
-  const eventId = eventIdOf(shape);
   if (eventId) {
     const seen = await db<Row>`select id from stripe_events where event_id = ${eventId}`;
     if (seen.length > 0) return { ok: true, applied: false, matched: 0, note: "duplicate" };
   }
 
-  const created = eventCreatedSeconds(shape);
   if (type === REFUND_EVENT_TYPE) {
     return applyRefundEvent(db, object, eventId, created);
   }
@@ -1313,15 +1341,23 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
   const payload = await req.text();
   const header = req.headers.get("stripe-signature");
   let verdict: SignatureVerdict;
+  // Which secret verified the delivery pins the event's expected mode (the
+  // 2026-11-16 audit, A3): a live-secret delivery must be a live event and a
+  // test-secret delivery must be a test event — the cross-check below rejects
+  // the contradiction.
+  let verifiedWith: "live" | "test" | null = null;
   if (secret) {
     verdict = verifyStripeSignature({ payload, header, secret });
-    if (!verdict.ok && testSecret) {
+    if (verdict.ok) {
+      verifiedWith = "live";
+    } else if (testSecret) {
       const testVerdict = verifyStripeSignature({ payload, header, secret: testSecret });
       if (testVerdict.ok) {
         console.log(
           "[copyshelf] Stripe webhook accepted an event under STRIPE_TEST_WEBHOOK_SECRET — test-mode delivery.",
         );
         verdict = testVerdict;
+        verifiedWith = "test";
       }
     }
   } else {
@@ -1331,6 +1367,7 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
       "[copyshelf] Stripe webhook has no STRIPE_WEBHOOK_SECRET — running on STRIPE_TEST_WEBHOOK_SECRET only (test-mode webhook).",
     );
     verdict = verifyStripeSignature({ payload, header, secret: testSecret });
+    if (verdict.ok) verifiedWith = "test";
   }
   if (!verdict.ok) {
     console.error(`[copyshelf] Stripe webhook rejected an event: ${verdict.reason}.`);
@@ -1343,6 +1380,24 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
   } catch {
     console.error("[copyshelf] Stripe webhook rejected an event: payload was not JSON.");
     return plainResponse(400, "Invalid payload.");
+  }
+
+  // A3 (2026-11-16 audit): reject a delivery whose `livemode` flag contradicts
+  // the secret that verified it — a live-signed test-flagged event (or the
+  // reverse) is a cross-mode delivery and must not touch this endpoint's data.
+  // A payload without the flag is not a contradiction: real Stripe envelopes
+  // always carry `livemode`, and absence cannot be judged either way. Rejected
+  // deliveries apply nothing and record nothing.
+  const livemode = (event as { livemode?: unknown } | null)?.livemode;
+  const modeContradiction =
+    (verifiedWith === "live" && livemode === false) || (verifiedWith === "test" && livemode === true);
+  if (modeContradiction) {
+    console.error(
+      `[copyshelf] Stripe webhook rejected an event: it verified under the ${
+        verifiedWith === "live" ? "live" : "test-mode"
+      } webhook secret but its livemode flag says the opposite — cross-mode delivery refused, nothing applied.`,
+    );
+    return plainResponse(400, "Event mode does not match this endpoint.");
   }
 
   const type = (event as StripeEventShape)?.type;
