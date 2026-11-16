@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://3e1ea26d4e607bfcfda390d3d90d53ce.ctonew.app/sitemap.xml
+Sitemap: https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/sitemap.xml

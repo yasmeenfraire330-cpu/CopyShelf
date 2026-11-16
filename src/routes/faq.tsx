@@ -198,10 +198,10 @@ function FaqPage() {
   return (
     <div className="min-h-dvh bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur dark:border-white/10 dark:bg-slate-950/80">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:px-5">
           <a href="/" className="flex items-center gap-2">
             <LivingLogo />
-            <span className="text-base font-bold tracking-tight">CopyShelf</span>
+            <span className="text-sm font-bold tracking-tight sm:text-base">CopyShelf</span>
           </a>
           <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 sm:flex dark:text-slate-300">
             <a className="transition hover:text-slate-900 dark:hover:text-white" href="/#how-it-works">
@@ -224,7 +224,7 @@ function FaqPage() {
             <AccountMenu compact />
             <a
               href="/#generator"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white sm:px-3.5 transition hover:bg-slate-800 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
             >
               <span className="hidden sm:inline">Try the generator</span>
               <span className="sm:hidden">Generate</span>
