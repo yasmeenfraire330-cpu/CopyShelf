@@ -184,8 +184,8 @@ const FAQS: { question: string; answer: ReactNode }[] = [
     answer: (
       <p>
         Cancel any time: reply to your Stripe receipt email, or write to{" "}
-        <a href="mailto:copyshelf-efd740c8@ctomail.io" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
-          copyshelf-efd740c8@ctomail.io
+        <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
+          support@getcopyshelf.com
         </a>
         , and the subscription is canceled — your account returns to the free tier’s allowance of
         twenty generations a day.
@@ -265,8 +265,8 @@ function FaqPage() {
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-emerald-900/90 dark:text-emerald-100/90">
               Write to{" "}
-              <a href="mailto:copyshelf-efd740c8@ctomail.io" className="font-semibold underline underline-offset-2">
-                copyshelf-efd740c8@ctomail.io
+              <a href="mailto:support@getcopyshelf.com" className="font-semibold underline underline-offset-2">
+                support@getcopyshelf.com
               </a>{" "}
               and we’ll answer by email.
             </p>
