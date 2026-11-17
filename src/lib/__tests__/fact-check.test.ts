@@ -1,0 +1,407 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  CLAIM_TERMS,
+  type ClaimFamily,
+  type ClaimHit,
+  findUnsupportedClaims,
+  type ModelReply,
+  parseCopy,
+  runGenerationAttempts,
+  scanClaims,
+} from "../generation-core";
+import type { CopyBlocks } from "../tones";
+
+/**
+ * F1 — post-generation fact check.
+ *
+ * The live audit reproduced the harm: notes of "ceramic, 350 ml, blue glaze,
+ * dishwasher safe, sold individually" produced copy asserting "substantial
+ * feel", "balanced weight" and "sturdiness". The prompt already forbids that;
+ * these tests pin the enforcement that now runs after the model replies.
+ *
+ * Fixtures:
+ * - THIN_NOTES — the audit's exact notes. Clean copy grounded only in them
+ *   must ship; copy asserting anything else must be rejected and retried.
+ * - RICH_NOTES — the same words the thin fixtures offend with, but stated by
+ *   the merchant. The same copy must NOT be blocked (no over-blocking).
+ * - One offending reply per claim family, and a double-offence run that must
+ *   end in the safe failure with nothing saved (the daily counter counts
+ *   saved generations, so a rejected attempt charges no cap).
+ */
+
+const THIN_NOTES =
+  "ceramic, 350 ml, blue glaze, dishwasher safe, sold individually";
+const PRODUCT_NAME = "Coffee Mug";
+
+const RICH_NOTES =
+  "thick-walled stoneware with a sturdy, substantial feel, 350 ml capacity, absorbs heat slowly, dishwasher safe with a BPA-free glaze, eco-friendly studio packaging, durable ceramic, blue glaze, sold individually";
+
+const CLEAN_FILLER = [
+  "This listing is written from the details provided and describes the item in plain terms.",
+  "Each order is packed with care before it ships, and the photos in this listing show the piece you will receive.",
+  "If you have questions about a detail that is not written here, send a message and we will answer before you order.",
+  "Colors can look slightly different from screen to screen, so read the notes above first.",
+  "Questions are welcome at any point in the process, before or after an order is placed.",
+  "Every order is checked by hand before it is wrapped and sent out to its new home.",
+].join(" ");
+
+const CLEAN_LEAD =
+  "A ceramic mug in a bright blue glaze, holding 350 ml and safe in the dishwasher.";
+const CLEAN_TITLE = "Blue-Glazed Ceramic Mug, 350 ml, Dishwasher Safe";
+const CLEAN_META =
+  "Blue-glazed ceramic mug, 350 ml, dishwasher safe, sold individually.";
+const CLEAN_BULLETS = [
+  "Ceramic mug in a bright blue glaze",
+  "Holds 350 ml for a generous pour",
+  "Dishwasher-safe, so cleanup stays simple",
+  "Sold individually, so you can add exactly one",
+  "An easy blue accent for coffee or tea",
+];
+
+/** Build a well-formed model reply whose description carries `lead` + filler. */
+function replyJson(
+  spec: {
+    lead?: string;
+    title?: string;
+    bullets?: string[];
+    meta?: string;
+  } = {},
+): ModelReply {
+  return {
+    content: JSON.stringify({
+      title: spec.title ?? CLEAN_TITLE,
+      bullets: spec.bullets ?? CLEAN_BULLETS,
+      description: `${spec.lead ?? CLEAN_LEAD} ${CLEAN_FILLER}`,
+      metaDescription: spec.meta ?? CLEAN_META,
+    }),
+  };
+}
+
+const cleanCopy: CopyBlocks = {
+  title: CLEAN_TITLE,
+  bullets: CLEAN_BULLETS,
+  description: `${CLEAN_LEAD} ${CLEAN_FILLER}`,
+  metaDescription: CLEAN_META,
+};
+
+function runWith(replies: ModelReply[], notes: string = THIN_NOTES) {
+  const calls: string[] = [];
+  const saved: CopyBlocks[] = [];
+  const queue = [...replies];
+  const promise = runGenerationAttempts({
+    baseMessage: "BASE",
+    productName: PRODUCT_NAME,
+    rawNotes: notes,
+    call: async (userMessage) => {
+      calls.push(userMessage);
+      const next = queue.shift();
+      if (!next) throw new Error("fixture queue empty");
+      return next;
+    },
+    onSave: async (copy) => {
+      saved.push(copy);
+    },
+  });
+  return { promise, calls, saved };
+}
+
+describe("claim families cover the four audited groups", () => {
+  test("physical, performance, certification and environmental all have terms", () => {
+    const families = new Set<ClaimFamily>(
+      CLAIM_TERMS.map((term) => term.family),
+    );
+    expect([...families].sort()).toEqual([
+      "certification",
+      "environmental",
+      "performance",
+      "physical",
+    ]);
+  });
+});
+
+describe("thin notes × four tones — grounded copy ships, invented claims never do", () => {
+  const thinArgs = { notes: THIN_NOTES, productName: PRODUCT_NAME };
+
+  test("clean replies in every tone contain no unsupported claim-family token", () => {
+    const toneLeads: Record<string, string> = {
+      confident:
+        "A quietly assured ceramic mug in a blue glaze, holding 350 ml, safe in the dishwasher.",
+      friendly:
+        "A friendly everyday ceramic mug in a blue glaze, 350 ml, happy in the dishwasher.",
+      technical:
+        "Specified as a ceramic mug, 350 ml, blue glaze, dishwasher safe.",
+      playful:
+        "Say hello to a blue-glazed ceramic mug that holds 350 ml and loves the dishwasher.",
+    };
+    for (const lead of Object.values(toneLeads)) {
+      const copy: CopyBlocks = {
+        title: CLEAN_TITLE,
+        bullets: CLEAN_BULLETS,
+        description: `${lead} ${CLEAN_FILLER}`,
+        metaDescription: CLEAN_META,
+      };
+      const hits = scanClaims(copy, thinArgs);
+      // "No token appears unless present in the notes": every claim the copy
+      // does make must be grounded — and at least one is, so the copy really
+      // does use stated facts (dishwasher / ceramic / 350 ml / glaze).
+      expect(hits.length).toBeGreaterThan(0);
+      expect(findUnsupportedClaims(copy, thinArgs)).toEqual([]);
+      expect(hits.every((hit) => hit.grounded)).toBe(true);
+    }
+  });
+
+  test("tone-flavoured invented claims are rejected in every tone", () => {
+    const offenders: Record<string, string> = {
+      confident:
+        "Its substantial weight and balanced feel make it a quietly assured choice.",
+      friendly: "It's sturdy, it will last for years, and cleanup is simple.",
+      technical: "The 100 mm rim and thick walls suit precise pouring.",
+      playful: "Unbreakable? Nearly — this little tank never chips!",
+    };
+    for (const lead of Object.values(offenders)) {
+      const parsed = parseCopy(
+        (replyJson({ lead }) as { content: string }).content,
+      );
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) continue;
+      const violations = findUnsupportedClaims(parsed.copy, thinArgs);
+      expect(violations.length).toBeGreaterThan(0);
+      const families = new Set(violations.map((hit) => hit.family));
+      expect(families.has("physical") || families.has("performance")).toBe(
+        true,
+      );
+    }
+  });
+});
+
+describe("one fixture per claim family — rejection and retry", () => {
+  const cases: { family: ClaimFamily; lead: string; term: string }[] = [
+    {
+      family: "physical",
+      lead: "Its substantial weight and balanced feel make it a pleasure to hold, thick where it matters.",
+      term: "substantial",
+    },
+    {
+      family: "performance",
+      lead: "It keeps your drinks hot for hours, shrugs off chips, and will last for years.",
+      term: "keep drink hot",
+    },
+    {
+      family: "certification",
+      lead: "The glaze is FDA-approved and BPA-free, and the mug is lab tested.",
+      term: "fda",
+    },
+    {
+      family: "environmental",
+      lead: "It is an eco-friendly, sustainable choice — completely recyclable and made without toxic glazes.",
+      term: "eco",
+    },
+  ];
+
+  for (const fixture of cases) {
+    test(`${fixture.family} offence is rejected, retried with a specific correction, then ships clean`, async () => {
+      const offending = replyJson({ lead: fixture.lead });
+      const parsed = parseCopy((offending as { content: string }).content);
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+      const violations = findUnsupportedClaims(parsed.copy, {
+        notes: THIN_NOTES,
+        productName: PRODUCT_NAME,
+      });
+      expect(violations.map((hit) => hit.family)).toContain(fixture.family);
+      expect(violations.map((hit) => hit.term)).toContain(fixture.term);
+      expect(violations.every((hit) => !hit.grounded)).toBe(true);
+
+      const run = runWith([offending, replyJson()]);
+      const outcome = await run.promise;
+      expect(outcome.ok).toBe(true);
+      if (!outcome.ok) return;
+      expect(outcome.attempts).toBe(2);
+      expect(run.calls).toHaveLength(2);
+      // The single retry names the unsupported claims and says what to do.
+      expect(run.calls[1]).toContain("Remove every claim");
+      expect(run.calls[1]).toContain("not supported by the merchant's notes");
+      expect(run.calls[1]).toContain(fixture.term);
+      // Only the clean (shipped) copy is saved — a rejected attempt charges no cap.
+      expect(run.saved).toHaveLength(1);
+      expect(JSON.stringify(run.saved[0])).not.toContain(
+        fixture.lead.slice(0, 20),
+      );
+    });
+  }
+});
+
+describe("rich notes — the same words are allowed when the merchant stated them", () => {
+  test("no false blocking when every claim word is grounded", () => {
+    const lead =
+      "A sturdy, thick-walled stoneware mug with a substantial feel, absorbing heat slowly, dishwasher safe, BPA-free glaze, eco-friendly packaging, and durable ceramic construction in a blue glaze, holding 350 ml.";
+    const copy: CopyBlocks = {
+      title: "Sturdy Stoneware Mug, 350 ml, Dishwasher Safe",
+      bullets: [
+        "Sturdy thick-walled stoneware with a substantial feel",
+        "Absorbs heat slowly through the dense walls",
+        "Dishwasher-safe with a BPA-free glaze",
+        "Eco-friendly studio packaging on every order",
+        "Durable 350 ml ceramic, sold individually",
+      ],
+      description: `${lead} ${CLEAN_FILLER}`,
+      metaDescription:
+        "Sturdy 350 ml stoneware mug, dishwasher safe, BPA-free glaze, eco-friendly packaging.",
+    };
+    const hits: ClaimHit[] = scanClaims(copy, {
+      notes: RICH_NOTES,
+      productName: PRODUCT_NAME,
+    });
+    expect(hits.length).toBeGreaterThan(0);
+    expect(
+      findUnsupportedClaims(copy, {
+        notes: RICH_NOTES,
+        productName: PRODUCT_NAME,
+      }),
+    ).toEqual([]);
+  });
+
+  test("the rich-notes reply ships on the first attempt and saves once", async () => {
+    const run = runWith(
+      [
+        replyJson({
+          title: "Sturdy Stoneware Mug, 350 ml, Dishwasher Safe",
+          bullets: [
+            "Sturdy thick-walled stoneware with a substantial feel",
+            "Absorbs heat slowly through the dense walls",
+            "Dishwasher-safe with a BPA-free glaze",
+            "Eco-friendly studio packaging on every order",
+            "Durable 350 ml ceramic, sold individually",
+          ],
+          lead: "A sturdy, thick-walled stoneware mug with a substantial feel, absorbing heat slowly, dishwasher safe, BPA-free glaze, eco-friendly packaging, and durable ceramic construction in a blue glaze, holding 350 ml.",
+          meta: "Sturdy 350 ml stoneware mug, dishwasher safe, BPA-free glaze, eco-friendly packaging.",
+        }),
+      ],
+      RICH_NOTES,
+    );
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.attempts).toBe(1);
+    expect(run.calls).toHaveLength(1);
+    expect(run.saved).toHaveLength(1);
+  });
+});
+
+describe("morphology — a stated fact permits its simple variants, nothing more", () => {
+  const args = { notes: THIN_NOTES, productName: PRODUCT_NAME };
+
+  test("stated 'dishwasher safe' permits copy 'Dishwasher-safe'", () => {
+    const hits = scanClaims(
+      { ...cleanCopy, bullets: ["Dishwasher-safe, so cleanup stays simple"] },
+      args,
+    );
+    const dishwasher = hits.find((hit) => hit.term === "dishwasher");
+    expect(dishwasher?.grounded).toBe(true);
+  });
+
+  test("stated 'absorbs' permits copy 'absorbent'; stated 'sturdy' permits 'sturdiness'", () => {
+    const groundingOf = (copyText: string, notes: string): boolean[] =>
+      scanClaims(
+        { ...cleanCopy, bullets: [copyText] },
+        { notes, productName: PRODUCT_NAME },
+      )
+        .filter((hit) => hit.term === "absorbent" || hit.term === "sturdy")
+        .map((hit) => hit.grounded);
+
+    // Stated in one form, permitted in a derived form.
+    expect(
+      groundingOf(
+        "Absorbent stoneware with sturdiness to spare",
+        "absorbs heat, sturdy base",
+      ),
+    ).toEqual([true, true]);
+    // The same words with notes that never state them stay rejected.
+    expect(
+      groundingOf(
+        "Absorbent stoneware with sturdiness to spare",
+        "a plain mug",
+      ),
+    ).toEqual([false, false]);
+  });
+
+  test("the product noun and category are always allowed (merchant input)", () => {
+    const hits = scanClaims(cleanCopy, {
+      notes: "350 ml, blue glaze",
+      productName: "Ceramic Coffee Mug",
+      category: "Ceramic Drinkware",
+    });
+    const ceramic = hits.find((hit) => hit.term === "ceramic");
+    expect(ceramic?.grounded).toBe(true);
+  });
+});
+
+describe("double offence — safe failure, no invented copy, no charge", () => {
+  test("two offending attempts end in the notes-too-thin failure with nothing saved", async () => {
+    const run = runWith([
+      replyJson({
+        lead: "Its substantial weight and balanced feel make it a pleasure to hold.",
+      }),
+      replyJson({
+        lead: "It is an eco-friendly, sustainable choice, completely recyclable.",
+      }),
+    ]);
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.kind).toBe("rejected");
+    expect(outcome.reason).toBe("facts");
+    // No partially-invented copy exists anywhere in the result.
+    expect("copy" in outcome).toBe(false);
+    // The message blames the thin notes, not the merchant vaguely.
+    expect(outcome.message).toContain(
+      "Your notes don't include enough verified product facts",
+    );
+    expect(outcome.message).toContain("Nothing was generated");
+    expect(run.calls).toHaveLength(2); // one initial call plus one retry, no more
+    expect(run.saved).toHaveLength(0); // the daily counter counts saved generations only
+  });
+});
+
+describe("format regression — the JSON/length gate is unchanged", () => {
+  test("malformed replies still reject, retry, and end in the format failure", async () => {
+    const run = runWith([
+      { content: "this is not json at all" },
+      {
+        content: JSON.stringify({
+          title: CLEAN_TITLE,
+          bullets: CLEAN_BULLETS,
+          description: "Far too short to ship.",
+          metaDescription: CLEAN_META,
+        }),
+      },
+    ]);
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.kind).toBe("rejected");
+    expect(outcome.reason).toBe("format");
+    expect(outcome.message).toContain("didn't match the required format");
+    expect(outcome.message).toContain("description was");
+    expect(run.calls).toHaveLength(2);
+    expect(run.calls[1]).toContain("could not be used");
+    expect(run.saved).toHaveLength(0);
+  });
+
+  test("a malformed reply followed by a clean one still succeeds on the retry", async () => {
+    const run = runWith([{ content: "not json" }, replyJson()]);
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.attempts).toBe(2);
+    expect(run.saved).toHaveLength(1);
+  });
+
+  test("a model error still short-circuits immediately", async () => {
+    const run = runWith([{ error: "The writing service had a problem." }]);
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) expect(outcome.kind).toBe("model_error");
+    expect(run.calls).toHaveLength(1);
+    expect(run.saved).toHaveLength(0);
+  });
+});
