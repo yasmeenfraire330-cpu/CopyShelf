@@ -163,9 +163,19 @@ export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
   words: readonly string[];
 }> = [
-  // physical — weight, heft, feel, dimensions, capacity, material, finish,
-  // thickness, "solid"/"sturdy"/"durable", plus the wording the live audit
-  // actually caught ("substantial feel", "balanced weight", "sturdiness").
+  // physical — weight, heft, feel, thickness, "solid"/"sturdy"/"durable", plus
+  // the wording the live audit actually caught ("substantial feel", "balanced
+  // weight", "sturdiness").
+  //
+  // The bare spec labels ("dimension", "size", "measure", "capacity",
+  // "material", "finish") are deliberately NOT terms (2026-11-17 review): they
+  // are labels, not claims, and word-by-word grounding rejected honest copy
+  // that states only the value ("350 ml capacity" from notes "350 ml"). What
+  // those labels assert is enforced by the vocabulary that fills them — unit
+  // words, material nouns and finish adjectives below — so an invented
+  // "5 liter capacity", "porcelain" or "matte finish" is still caught while a
+  // bare "premium material" puffery stays outside this check's reach (known
+  // limitation, see the module comment).
   { family: "physical", words: ["weight"] },
   { family: "physical", words: ["heavy"] },
   { family: "physical", words: ["hefty"] },
@@ -179,12 +189,6 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "physical", words: ["balance"] },
   { family: "physical", words: ["thick"] },
   { family: "physical", words: ["thin"] },
-  { family: "physical", words: ["dimension"] },
-  { family: "physical", words: ["size"] },
-  { family: "physical", words: ["measure"] },
-  { family: "physical", words: ["capacity"] },
-  { family: "physical", words: ["material"] },
-  { family: "physical", words: ["finish"] },
   { family: "physical", words: ["matte"] },
   { family: "physical", words: ["glossy"] },
   { family: "physical", words: ["smooth"] },

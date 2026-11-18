@@ -405,3 +405,174 @@ describe("format regression — the JSON/length gate is unchanged", () => {
     expect(run.saved).toHaveLength(0);
   });
 });
+
+describe("spec labels are not claims — honest measurements, capacities, materials and finishes ship (2026-11-17 review)", () => {
+  test("the bare spec labels are not claim terms", () => {
+    const singleWords = new Set(
+      CLAIM_TERMS.filter((term) => term.words.length === 1).map(
+        (term) => term.words[0]!,
+      ),
+    );
+    for (const label of [
+      "dimension",
+      "size",
+      "measure",
+      "capacity",
+      "material",
+      "finish",
+    ]) {
+      expect(singleWords.has(label)).toBe(false);
+    }
+    // The audit's real vocabulary is untouched.
+    for (const word of ["weight", "feel", "substantial", "sturdy", "balance"]) {
+      expect(singleWords.has(word)).toBe(true);
+    }
+  });
+
+  test("'350 ml capacity' passes on thin notes that state only the value", () => {
+    const hits = findUnsupportedClaims(
+      { ...cleanCopy, bullets: ["350 ml capacity", ...CLEAN_BULLETS.slice(1)] },
+      { notes: THIN_NOTES, productName: PRODUCT_NAME },
+    );
+    expect(hits).toEqual([]);
+  });
+
+  test("'12 oz capacity' and 'speckled glaze finish' pass on matching notes", () => {
+    const hits = findUnsupportedClaims(
+      {
+        title: "Speckled Stoneware Mug, 12 oz",
+        bullets: [
+          "12 oz capacity",
+          "Speckled glaze finish",
+          "Dishwasher safe",
+          "Made in Portugal",
+          "An easy mug for everyday coffee",
+        ],
+        description: `A speckled stoneware mug with a 12 oz capacity and a speckled glaze finish, made in Portugal. ${CLEAN_FILLER}`,
+        metaDescription:
+          "Speckled stoneware mug, 12 oz, dishwasher safe, made in Portugal.",
+      },
+      {
+        notes:
+          "12 oz stoneware mug, speckled glaze, dishwasher safe, made in Portugal",
+        productName: "Speckled Stoneware Mug",
+        category: "Mugs",
+      },
+    );
+    expect(hits).toEqual([]);
+  });
+
+  test("'natural finish' passes when the notes name no finish at all", () => {
+    const hits = findUnsupportedClaims(
+      {
+        title: "Beeswax Wrap Set",
+        bullets: [
+          "Beeswax coated cotton",
+          "Reusable",
+          "Three sizes",
+          "Natural finish",
+          "Gift ready",
+        ],
+        description: `Beeswax coated cotton wraps in three sizes, ready to cover, wrap and store. ${CLEAN_FILLER}`,
+        metaDescription: "Beeswax wrap set, three sizes, reusable.",
+      },
+      {
+        notes: "beeswax coated cotton, reusable, three sizes",
+        productName: "Beeswax Wrap",
+        category: "Kitchen",
+      },
+    );
+    expect(hits).toEqual([]);
+  });
+
+  test("stated measurements pass: '40 cm square' from matching notes", () => {
+    const hits = findUnsupportedClaims(
+      {
+        title: "Linen Napkins, 40 cm",
+        bullets: [
+          "Set of four",
+          "Linen fabric",
+          "40 cm square",
+          "Machine washable",
+          "A quiet neutral colour",
+        ],
+        description: `Four linen napkins, 40 cm square, machine washable and hemmed by hand. ${CLEAN_FILLER}`,
+        metaDescription:
+          "Set of four linen napkins, 40 cm square, machine washable.",
+      },
+      {
+        notes:
+          "set of four, linen, machine washable, 40 cm square, neutral colour",
+        productName: "Linen Napkin Set",
+        category: "Table linen",
+      },
+    );
+    expect(hits).toEqual([]);
+  });
+
+  test("invented capacity and measurement values are still caught by their units", () => {
+    const terms = (bullets: string[]) =>
+      findUnsupportedClaims(
+        { ...cleanCopy, bullets },
+        { notes: THIN_NOTES, productName: PRODUCT_NAME },
+      ).map((hit) => hit.term);
+    // The notes say 350 ml only — a "5 liter capacity" is invented.
+    expect(
+      terms(["A 5 liter capacity for big brews", ...CLEAN_BULLETS.slice(1)]),
+    ).toContain("liter");
+    // So is an unlisted measurement.
+    expect(
+      terms([
+        "The 100 mm rim suits precise pouring",
+        ...CLEAN_BULLETS.slice(1),
+      ]),
+    ).toContain("mm");
+  });
+
+  test("invented materials and finishes are still caught; stated ones are not", () => {
+    const verdict = (bullets: string[], notes: string) =>
+      findUnsupportedClaims(
+        { ...cleanCopy, bullets },
+        { notes, productName: PRODUCT_NAME },
+      ).map((hit) => hit.term);
+    // Notes say ceramic — "porcelain" and "matte finish" are invented.
+    expect(
+      verdict(
+        ["Porcelain body, glazed by hand", ...CLEAN_BULLETS.slice(1)],
+        THIN_NOTES,
+      ),
+    ).toContain("porcelain");
+    expect(
+      verdict(
+        ["Matte finish that resists fingerprints", ...CLEAN_BULLETS.slice(1)],
+        THIN_NOTES,
+      ),
+    ).toContain("matte");
+    // The same words with notes that state them ship untouched.
+    const stated =
+      "ceramic, matte blue glaze, 350 ml, porcelain-white interior, dishwasher safe";
+    expect(
+      verdict(
+        ["Matte finish over a blue glaze", ...CLEAN_BULLETS.slice(1)],
+        stated,
+      ),
+    ).toEqual([]);
+  });
+
+  test("the audit's invented claims are still caught with the labels gone", () => {
+    const hits = findUnsupportedClaims(
+      {
+        ...cleanCopy,
+        bullets: [
+          "Substantial weight and balanced feel, with real sturdiness in the hand",
+          ...CLEAN_BULLETS.slice(1),
+        ],
+      },
+      { notes: THIN_NOTES, productName: PRODUCT_NAME },
+    );
+    const terms = hits.map((hit) => hit.term);
+    for (const term of ["substantial", "weight", "balance", "feel", "sturdy"]) {
+      expect(terms).toContain(term);
+    }
+  });
+});
