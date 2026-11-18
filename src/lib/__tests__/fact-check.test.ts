@@ -576,3 +576,273 @@ describe("spec labels are not claims — honest measurements, capacities, materi
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Owner-reported false negatives (2026-11-18): all four reproduced at 3e5dce1
+// (wrong number shipped, flipped safety claim shipped, wrong colour shipped).
+// Each test below pins the rejection, and the second describe pins the honest
+// copies that must keep shipping — the false positives a fix must not create.
+// ---------------------------------------------------------------------------
+
+describe("owner-reported false negatives — value, negation and colour contradictions are rejected (2026-11-18)", () => {
+  /** Purpose-built copy whose only risky words are the ones a test targets. */
+  const copyWith = (overrides: Partial<CopyBlocks>): CopyBlocks => ({
+    title: "Ceramic Mug",
+    bullets: [
+      "Ceramic body",
+      "A blue glaze",
+      "Holds 350 ml",
+      "Sold individually",
+      "For coffee or tea",
+    ],
+    description: "A ceramic mug in a blue glaze, holding 350 ml.",
+    metaDescription: "Ceramic mug, blue glaze, 350 ml.",
+    ...overrides,
+  });
+
+  test("defect 1 — '500 ml capacity' from notes '350 ml' is rejected (value contradiction)", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        bullets: [
+          "500 ml capacity",
+          "A blue glaze",
+          "Ceramic body",
+          "Sold individually",
+          "For coffee or tea",
+        ],
+        description: "A ceramic mug in a blue glaze, holding 500 ml.",
+        metaDescription: "Ceramic mug, blue glaze, 500 ml.",
+      }),
+      { notes: "ceramic, 350 ml, blue glaze", productName: PRODUCT_NAME },
+    );
+    expect(violations.map((hit) => hit.term)).toContain("ml");
+  });
+
+  test("defect 2 — affirmative 'dishwasher safe' from notes 'not dishwasher safe' is rejected (negation polarity)", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        bullets: [
+          "Dishwasher safe, so cleanup stays simple",
+          "A blue glaze",
+          "Ceramic body",
+          "Holds 350 ml",
+          "Sold individually",
+        ],
+      }),
+      {
+        notes: "ceramic, 350 ml, blue glaze, not dishwasher safe",
+        productName: PRODUCT_NAME,
+      },
+    );
+    expect(violations.map((hit) => hit.term)).toContain("dishwasher");
+  });
+
+  test("defect 3 — affirmative 'waterproof' from notes 'not waterproof' is rejected", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        title: "Canvas Tote",
+        bullets: [
+          "Waterproof canvas shrugs off rain",
+          "Cotton body",
+          "Folds flat",
+          "Everyday carry",
+          "For errands",
+        ],
+        description: "A cotton canvas tote for everyday carry.",
+        metaDescription: "Cotton canvas tote.",
+      }),
+      { notes: "cotton canvas tote, not waterproof", productName: "Canvas Tote" },
+    );
+    expect(violations.map((hit) => hit.term)).toContain("waterproof");
+  });
+
+  test("defect 4 — 'red glaze' / 'Red mug' from notes 'blue' is rejected (colour contradiction)", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        title: "Red Glaze Mug",
+        bullets: [
+          "Red glaze finish",
+          "Holds 350 ml",
+          "Everyday use",
+          "Sold individually",
+          "For coffee or tea",
+        ],
+        description: "A red glazed mug holding 350 ml.",
+        metaDescription: "Red glaze mug, 350 ml.",
+      }),
+      { notes: "blue mug, 350 ml, blue glaze", productName: PRODUCT_NAME },
+    );
+    expect(violations.map((hit) => hit.term)).toContain("red");
+  });
+
+  test("acceptance — '100 mm' vs notes '40 cm' and '5 liter' vs notes '350 ml' are rejected", () => {
+    const termsFor = (bullet: string, notes: string) =>
+      findUnsupportedClaims(
+        copyWith({
+          bullets: [
+            bullet,
+            "Everyday use",
+            "Simple form",
+            "Sold individually",
+            "For coffee or tea",
+          ],
+          description: "A plain mug for everyday use.",
+          metaDescription: "Plain mug.",
+        }),
+        { notes, productName: PRODUCT_NAME },
+      ).map((hit) => hit.term);
+    // Different unit, different value: nothing in the notes asserts it.
+    expect(termsFor("A 100 mm rim", "linen napkins, 40 cm square")).toContain(
+      "mm",
+    );
+    expect(termsFor("A 5 liter capacity", THIN_NOTES)).toContain("liter");
+  });
+
+  test("acceptance — a converted value ('12 oz' from notes '350 ml') is rejected as the safe side", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        bullets: [
+          "12 oz capacity",
+          "Everyday use",
+          "Simple form",
+          "Sold individually",
+          "For coffee or tea",
+        ],
+        description: "A plain mug for everyday use.",
+        metaDescription: "Plain mug.",
+      }),
+      { notes: THIN_NOTES, productName: PRODUCT_NAME },
+    );
+    expect(violations.map((hit) => hit.term)).toContain("oz");
+  });
+
+  test("acceptance — 'no warranty' notes make 'warranty included' copy a rejection", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        bullets: [
+          "Warranty included for peace of mind",
+          "Everyday use",
+          "Simple form",
+          "Sold individually",
+          "For coffee or tea",
+        ],
+        description: "A plain mug for everyday use.",
+        metaDescription: "Plain mug.",
+      }),
+      { notes: "no warranty", productName: PRODUCT_NAME },
+    );
+    expect(violations.map((hit) => hit.term)).toContain("warranty");
+  });
+});
+
+describe("2026-11-18 controls — the honest restatements must keep shipping", () => {
+  /** Purpose-built copy whose only risky words are the ones a test targets. */
+  const copyWith = (overrides: Partial<CopyBlocks>): CopyBlocks => ({
+    title: "Ceramic Mug",
+    bullets: [
+      "Ceramic body",
+      "A blue glaze",
+      "Holds 350 ml",
+      "Sold individually",
+      "For coffee or tea",
+    ],
+    description: "A ceramic mug in a blue glaze, holding 350 ml.",
+    metaDescription: "Ceramic mug, blue glaze, 350 ml.",
+    ...overrides,
+  });
+
+  test("the same value restated ships: notes '350 ml' → '350 ml capacity'", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        bullets: [
+          "350 ml capacity",
+          "A blue glaze",
+          "Ceramic body",
+          "Sold individually",
+          "For coffee or tea",
+        ],
+      }),
+      { notes: "ceramic, 350 ml, blue glaze", productName: PRODUCT_NAME },
+    );
+    expect(violations).toEqual([]);
+  });
+
+  test("unit spelling does not trip the value check: notes '16 ounces' → '16 oz capacity'", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        title: "Coffee Mug",
+        bullets: [
+          "16 oz capacity",
+          "Everyday use",
+          "Simple form",
+          "Sold individually",
+          "For coffee or tea",
+        ],
+        description: "A plain mug for everyday use.",
+        metaDescription: "Plain mug, 16 oz.",
+      }),
+      { notes: "16 ounces", productName: PRODUCT_NAME },
+    );
+    expect(violations).toEqual([]);
+  });
+
+  test("the negation restated honestly ships: 'not dishwasher safe' and 'hand wash only'", () => {
+    const args = {
+      notes: "ceramic, 350 ml, blue glaze, not dishwasher safe",
+      productName: PRODUCT_NAME,
+    };
+    expect(
+      findUnsupportedClaims(
+        copyWith({
+          bullets: [
+            "Not dishwasher safe — hand wash only",
+            "A blue glaze",
+            "Ceramic body",
+            "Holds 350 ml",
+            "Sold individually",
+          ],
+          description:
+            "A ceramic mug in a blue glaze, holding 350 ml, washed by hand.",
+          metaDescription: "Ceramic mug, blue glaze, hand wash only.",
+        }),
+        args,
+      ),
+    ).toEqual([]);
+    expect(
+      findUnsupportedClaims(
+        copyWith({
+          bullets: [
+            "Hand wash only, please",
+            "A blue glaze",
+            "Ceramic body",
+            "Holds 350 ml",
+            "Sold individually",
+          ],
+          description:
+            "A ceramic mug in a blue glaze, holding 350 ml, washed by hand.",
+          metaDescription: "Ceramic mug, blue glaze, hand wash only.",
+        }),
+        args,
+      ),
+    ).toEqual([]);
+  });
+
+  test("the colour restated ships: notes 'blue glaze' → 'blue glazed mug'", () => {
+    const violations = findUnsupportedClaims(
+      copyWith({
+        title: "Blue-Glazed Mug, 350 ml",
+        bullets: [
+          "A blue glazed mug",
+          "Holds 350 ml",
+          "Everyday use",
+          "Sold individually",
+          "For coffee or tea",
+        ],
+        description: "A blue glazed mug that holds 350 ml.",
+        metaDescription: "Blue glazed mug, 350 ml.",
+      }),
+      { notes: "blue mug, 350 ml, blue glaze", productName: PRODUCT_NAME },
+    );
+    expect(violations).toEqual([]);
+  });
+});

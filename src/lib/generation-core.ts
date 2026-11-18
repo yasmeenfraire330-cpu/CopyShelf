@@ -158,6 +158,15 @@ export type ClaimFamily =
  * different material noun ("porcelain" when the notes say "ceramic") or an
  * invented bare number without a unit word. This check catches the listed
  * claim vocabulary, not arbitrary falsehoods.
+ *
+ * 2026-11-18 additions on top of word presence: unit terms are additionally
+ * grounded as value+unit pairs (`extractValueUnitPairs` — "500 ml" does not
+ * ground from notes "350 ml"), colours joined the physical list, and a term
+ * the notes only mention negated ("not dishwasher safe") cannot ground an
+ * affirmative copy occurrence (`negatedPositions`). All still denylist-shaped
+ * heuristics, not fact verification: colour synonyms ("golden", "scarlet"),
+ * word-numbers ("five liters") and unit conversions ("12 oz" from "350 ml" —
+ * rejected as the safe side) stay outside or on the safe side of this check.
  */
 export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
@@ -224,6 +233,33 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "physical", words: ["cotton"] },
   { family: "physical", words: ["linen"] },
   { family: "physical", words: ["wool"] },
+  // Colours — an invented or contradictory colour ("red glaze" from notes
+  // "blue glaze", 2026-11-18) used to ship because no colour term existed.
+  // Same grounding rule as the material nouns above. The lexicon is small and
+  // deliberate: exact colour words only, no synonyms ("golden", "scarlet",
+  // "bluish" stay outside this check's reach — known limitation).
+  { family: "physical", words: ["red"] },
+  { family: "physical", words: ["orange"] },
+  { family: "physical", words: ["yellow"] },
+  { family: "physical", words: ["green"] },
+  { family: "physical", words: ["blue"] },
+  { family: "physical", words: ["purple"] },
+  { family: "physical", words: ["pink"] },
+  { family: "physical", words: ["brown"] },
+  { family: "physical", words: ["black"] },
+  { family: "physical", words: ["white"] },
+  { family: "physical", words: ["grey"] },
+  { family: "physical", words: ["gray"] },
+  { family: "physical", words: ["gold"] },
+  { family: "physical", words: ["silver"] },
+  { family: "physical", words: ["beige"] },
+  { family: "physical", words: ["navy"] },
+  { family: "physical", words: ["teal"] },
+  { family: "physical", words: ["turquoise"] },
+  { family: "physical", words: ["burgundy"] },
+  { family: "physical", words: ["cream"] },
+  { family: "physical", words: ["ivory"] },
+  { family: "physical", words: ["charcoal"] },
 
   // performance — absorbs, insulates, lasts, never chips, keeps drinks hot for
   // hours, withstands, machine-washable claims beyond what was stated.
@@ -355,6 +391,133 @@ function tokensOverlap(a: string, b: string): boolean {
   return setA.some((stem) => setB.includes(stem));
 }
 
+// ---------------------------------------------------------------------------
+// Value+unit grounding (2026-11-18): a stated measurement is honest only when
+// the merchant's input carries the SAME value with the SAME unit — word
+// presence alone let "500 ml" ship from notes "350 ml" because both contain
+// "ml". Unit spellings are canonicalized ("ounces" grounds "oz") so a value is
+// not rejected over spelling. A converted value ("12 oz" from "350 ml") is an
+// assertion the notes do not make and is rejected — the safe side.
+// ---------------------------------------------------------------------------
+
+/** Canonical unit spellings, shared by extraction on both sides. */
+export const UNIT_ALIASES: Readonly<Record<string, string>> = {
+  ml: "ml",
+  oz: "oz",
+  ounce: "oz",
+  ounces: "oz",
+  liter: "liter",
+  liters: "liter",
+  litre: "liter",
+  litres: "liter",
+  cm: "cm",
+  mm: "mm",
+  inch: "inch",
+  inches: "inch",
+  gram: "gram",
+  grams: "gram",
+  kg: "kg",
+  kgs: "kg",
+  lb: "lb",
+  lbs: "lb",
+};
+
+const VALUE_UNIT_RE = new RegExp(
+  "(\\d+(?:\\.\\d+)?)[\\s-]*(ml|ounces?|oz|liters?|litres?|cm|mm|inches?|inch|grams?|kgs?|lbs?)\\b",
+  "g",
+);
+
+export type ValueUnitPair = { value: number; unit: string };
+
+/** Every "number unit" pair in the text ("350 ml", "12-ounce", "500ml"). */
+export function extractValueUnitPairs(text: string): ValueUnitPair[] {
+  const prepared = text
+    .toLowerCase()
+    .replace(/[\u2010-\u2015]/g, "-")
+    .replace(/,/g, "");
+  const pairs: ValueUnitPair[] = [];
+  for (const match of prepared.matchAll(VALUE_UNIT_RE)) {
+    const value = Number(match[1]!);
+    const unit = UNIT_ALIASES[match[2]!];
+    if (Number.isFinite(value) && unit) pairs.push({ value, unit });
+  }
+  return pairs;
+}
+
+// ---------------------------------------------------------------------------
+// Negation polarity (2026-11-18): notes "not dishwasher safe" must not ground
+// an affirmative "dishwasher safe" — normalization used to strip "not" and
+// make the contradiction invisible. A term the notes only ever mention negated
+// rejects affirmative copy, while the copy restating the negation ("not
+// dishwasher safe", "hand wash only") still ships.
+// ---------------------------------------------------------------------------
+
+/** The negation forms the notes use: "not X", "no X", "non-X", "without X",
+ * "never X" and the "X-free" form. */
+const NEGATOR_TOKENS = new Set(["not", "no", "non", "without", "never"]);
+
+/**
+ * Token indexes a negation reaches: the 1–3 tokens after a negator ("not
+ * dishwasher safe"), the token before "free" ("bpa free") and up to two after
+ * it ("free of bpa"). Deliberately shallow — it marks a window, not a parse.
+ */
+function negatedPositions(tokens: string[]): Set<number> {
+  const negated = new Set<number>();
+  const mark = (index: number) => {
+    if (index >= 0 && index < tokens.length) negated.add(index);
+  };
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]!;
+    if (NEGATOR_TOKENS.has(token)) {
+      for (let reach = 1; reach <= 3; reach++) mark(index + reach);
+    } else if (token === "free") {
+      mark(index - 1);
+      mark(index + 1);
+      mark(index + 2);
+    }
+  }
+  return negated;
+}
+
+/** Contiguous stem-matched occurrences of a term's words in a token list. */
+function phraseMatches(
+  tokens: string[],
+  words: readonly string[],
+): number[][] {
+  const matches: number[][] = [];
+  for (let start = 0; start + words.length <= tokens.length; start++) {
+    let matched = true;
+    const positions: number[] = [];
+    for (let offset = 0; offset < words.length; offset++) {
+      if (!tokensOverlap(tokens[start + offset]!, words[offset]!)) {
+        matched = false;
+        break;
+      }
+      positions.push(start + offset);
+    }
+    if (matched) matches.push(positions);
+  }
+  return matches;
+}
+
+/**
+ * Does the term occur at all, and does every occurrence sit inside a negation
+ * window? A term stated affirmatively anywhere in the notes is merchant fact.
+ */
+function occursOnlyNegated(
+  tokens: string[],
+  negated: Set<number>,
+  words: readonly string[],
+): boolean {
+  const matches = phraseMatches(tokens, words);
+  return (
+    matches.length > 0 &&
+    matches.every((positions) =>
+      positions.every((position) => negated.has(position)),
+    )
+  );
+}
+
 export type ClaimHit = {
   family: ClaimFamily;
   term: string;
@@ -377,14 +540,32 @@ export type ClaimScanArgs = {
  * require all their words in order, tolerating small gaps ("keeps your drinks
  * hot"). Grounding is word-by-word: every word of a multi-word claim must be
  * grounded in the notes.
+ *
+ * Two 2026-11-18 refinements on top of word grounding: a measurement term
+ * ("ml") whose copy occurrence asserts a number+unit ("500 ml") is grounded
+ * only when the merchant's input states the same value with the same unit;
+ * and a term the notes only ever mention negated ("not dishwasher safe")
+ * cannot ground an affirmative copy occurrence. Both remain denylist-shaped
+ * heuristics, not fact verification.
  */
 export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
-  const grounding = normalizeText(
-    [args.productName || "", args.category || "", args.notes || ""].join(" "),
-  );
+  const groundingSource = [
+    args.productName || "",
+    args.category || "",
+    args.notes || "",
+  ].join(" ");
+  const grounding = normalizeText(groundingSource);
   const groundingTokens = grounding ? grounding.split(" ") : [];
   const grounded = (word: string): boolean =>
     groundingTokens.some((token) => tokensOverlap(token, word));
+
+  // Every number+unit the merchant's input states, canonicalized: "350 ml"
+  // grounds copy "350 ml" but not copy "500 ml" or a converted "12 oz".
+  const groundingPairs = new Set(
+    extractValueUnitPairs(groundingSource).map(
+      (pair) => `${String(pair.value)}:${pair.unit}`,
+    ),
+  );
 
   const copyText = [
     copy.title,
@@ -393,6 +574,9 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
     copy.metaDescription,
   ].join("\n");
   const copyTokens = normalizeText(copyText).split(" ").filter(Boolean);
+  const copyPairs = extractValueUnitPairs(copyText);
+  const copyNegated = negatedPositions(copyTokens);
+  const groundingNegated = negatedPositions(groundingTokens);
 
   const hits: ClaimHit[] = [];
   const seen = new Set<string>();
@@ -431,10 +615,46 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
     const key = `${term.family}:${term.words.join(" ")}`;
     if (seen.has(key)) continue;
     seen.add(key);
+
+    // Word grounding (as before): the notes carry the term's words.
+    let isGrounded = term.words.every(grounded);
+
+    // Value grounding for measurement terms: when the copy asserts numbers
+    // with the term's unit, each asserted pair must appear in the merchant's
+    // input — the pair match subsumes word grounding (a matched pair came
+    // from that input, whatever its spelling). A unit word without a number
+    // ("measured in ml") makes no numeric assertion and stays on word
+    // grounding.
+    const termUnits = new Set(
+      term.words
+        .map((word) => UNIT_ALIASES[word])
+        .filter((unit): unit is string => unit !== undefined),
+    );
+    if (termUnits.size > 0) {
+      const asserted = copyPairs.filter((pair) => termUnits.has(pair.unit));
+      if (asserted.length > 0) {
+        isGrounded = asserted.every((pair) =>
+          groundingPairs.has(`${String(pair.value)}:${pair.unit}`),
+        );
+      }
+    }
+
+    // Polarity: when the notes mention the term only negated, affirmative
+    // copy is a contradiction; the copy restating the negation stays fine.
+    if (
+      isGrounded &&
+      occursOnlyNegated(groundingTokens, groundingNegated, term.words) &&
+      phraseMatches(copyTokens, term.words).some((positions) =>
+        positions.every((position) => !copyNegated.has(position)),
+      )
+    ) {
+      isGrounded = false;
+    }
+
     hits.push({
       family: term.family,
       term: term.words.join(" "),
-      grounded: term.words.every(grounded),
+      grounded: isGrounded,
     });
   }
   return hits;
