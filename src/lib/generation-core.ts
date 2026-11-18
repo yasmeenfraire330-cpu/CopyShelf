@@ -168,12 +168,18 @@ export type ClaimFamily =
  * ("500ml" — tokenization now splits digit↔letter boundaries), numbers written
  * as words ("five ml", "five hundred ml" — composed into the same value+unit
  * pairs), and one-directional negation (affirmative notes now also reject a
- * copy occurrence that sits wholly inside a negation window). All still
+ * copy occurrence that sits wholly inside a negation window). Round 3
+ * (2026-11-18) closed what the manager's 220-case probe caught next: the six
+ * missed contraction negators in both directions ("isn't dishwasher safe"
+ * from affirmative notes rejects; notes "not dishwasher safe" + copy "isn't
+ * dishwasher safe" ships — polarity is compared, straight ' and curly ’
+ * alike), and millilitre↔litre normalisation ("0.5 l capacity" from notes
+ * "350 ml" rejects; the same amount in either spelling grounds). All still
  * denylist-shaped heuristics, not fact verification: colour synonyms
  * ("golden", "scarlet") stay outside this check's reach, word numerals beyond
  * the parser's zero-to-thousand integer vocabulary ("a million", fractions
- * like "two and a half") are not read, and unit conversions ("12 oz" from
- * "350 ml") remain rejected as the safe side.
+ * like "two and a half") are not read, and unit conversions outside the
+ * ml↔l pair ("12 oz" from "350 ml") remain rejected as the safe side.
  */
 export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
@@ -215,6 +221,9 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "physical", words: ["ounce"] },
   { family: "physical", words: ["liter"] },
   { family: "physical", words: ["litre"] },
+  // Bare "l" (round 3): copy "0.5 l capacity" carries no "ml"/"liter" token,
+  // so without this term the converted-volume invention never even fired.
+  { family: "physical", words: ["l"] },
   { family: "physical", words: ["cm"] },
   { family: "physical", words: ["mm"] },
   { family: "physical", words: ["inch"] },
@@ -417,6 +426,10 @@ function tokensOverlap(a: string, b: string): boolean {
 // as words ("five ml", "five hundred ml", "three hundred and fifty ml") — on
 // BOTH sides, so a word value grounds a digit value and an invented one in
 // any spelling is still caught.
+// Round 3 (2026-11-18): bare "l" is read as a litre and litres fold into
+// millilitres on both sides ("0.5 l" ↔ "500 ml"), closing the converted-
+// volume invention ("0.5 l capacity" from notes "350 ml") while honest
+// same-amount restatements in either spelling ship.
 // ---------------------------------------------------------------------------
 
 /** Canonical unit spellings, shared by extraction on both sides. */
@@ -429,6 +442,7 @@ export const UNIT_ALIASES: Readonly<Record<string, string>> = {
   liters: "liter",
   litre: "liter",
   litres: "liter",
+  l: "liter",
   cm: "cm",
   mm: "mm",
   inch: "inch",
@@ -442,7 +456,7 @@ export const UNIT_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const VALUE_UNIT_RE = new RegExp(
-  "(\\d+(?:\\.\\d+)?)[\\s-]*(ml|ounces?|oz|liters?|litres?|cm|mm|inches?|inch|grams?|kgs?|lbs?)\\b",
+  "(\\d+(?:\\.\\d+)?)[\\s-]*(ml|ounces?|oz|liters?|litres?|cm|mm|inches?|inch|grams?|kgs?|l|lbs?)\\b",
   "g",
 );
 
@@ -522,10 +536,18 @@ export function extractValueUnitPairs(text: string): ValueUnitPair[] {
     .replace(/[\u2010-\u2015]/g, "-")
     .replace(/,/g, "");
   const pairs: ValueUnitPair[] = [];
+  // Volume normalisation (2026-11-18 round 3): "0.5 l" IS "500 ml", so litres
+  // fold into millilitres on BOTH sides — copy "0.5 l capacity" from notes
+  // "350 ml" is an invented value (was PASS, the defect) and rejects, while
+  // the same amount in either spelling grounds. Cross-measurement conversions
+  // ("12 oz" from "350 ml") are still rejected as the safe side.
+  const push = (value: number, unit: string) => {
+    if (Number.isFinite(value) && unit) {
+      pairs.push(unit === "liter" ? { value: value * 1000, unit: "ml" } : { value, unit });
+    }
+  };
   for (const match of prepared.matchAll(VALUE_UNIT_RE)) {
-    const value = Number(match[1]!);
-    const unit = UNIT_ALIASES[match[2]!];
-    if (Number.isFinite(value) && unit) pairs.push({ value, unit });
+    push(Number(match[1]!), UNIT_ALIASES[match[2]!]);
   }
   // Word numerals (2026-11-18 round 2): "five ml" is a measurement too — a
   // digit-only parser let an invented value written in words pass. A maximal
@@ -551,7 +573,7 @@ export function extractValueUnitPairs(text: string): ValueUnitPair[] {
     const value = parseWordNumber(wordTokens.slice(index, end));
     const unit =
       end < wordTokens.length ? UNIT_ALIASES[wordTokens[end]!] : undefined;
-    if (unit) pairs.push({ value, unit });
+    if (unit) push(value, unit);
     index = end - 1;
   }
   return pairs;
@@ -566,6 +588,11 @@ export function extractValueUnitPairs(text: string): ValueUnitPair[] {
 // still ships. Round 2 closes the mirror direction: a term the notes state
 // affirmatively must not ship negated either — copy "not dishwasher safe"
 // from notes "dishwasher safe" contradicts the merchant just as much.
+// Round 3 closes it for contractions in BOTH directions: "isn't dishwasher
+// safe" from affirmative notes rejects (was PASS), and the honest twin —
+// notes "not dishwasher safe", copy "isn't dishwasher safe" — ships (was
+// REJECTED). Polarity is compared on both sides, never keyword-matched, and
+// straight ' and curly ’ normalize to the same tokens.
 // ---------------------------------------------------------------------------
 
 /** The negation forms the notes use: "not X", "no X", "non-X", "without X",
@@ -573,9 +600,38 @@ export function extractValueUnitPairs(text: string): ValueUnitPair[] {
 const NEGATOR_TOKENS = new Set(["not", "no", "non", "without", "never"]);
 
 /**
+ * Contraction negators (2026-11-18 round 3), as normalizeText leaves them: an
+ * apostrophe — straight ' or curly ’, both normalize to a space — splits
+ * "isn't dishwasher safe" into the two-token negation "isn t", so the negator
+ * is the PAIR <fragment> + "t", never a bare fragment. "can hold", "won an
+ * award" and "a haven for mornings" contain real words that only negate in
+ * the pair form; "cannot" is one token and is handled like a plain negator.
+ */
+const CONTRACTION_NEGATOR_FRAGMENTS = new Set([
+  "isn",
+  "aren",
+  "wasn",
+  "weren",
+  "doesn",
+  "don",
+  "didn",
+  "can",
+  "couldn",
+  "shouldn",
+  "wouldn",
+  "hasn",
+  "haven",
+  "hadn",
+  "won",
+]);
+
+/**
  * Token indexes a negation reaches: the 1–3 tokens after a negator ("not
- * dishwasher safe"), the token before "free" ("bpa free") and up to two after
- * it ("free of bpa"). Deliberately shallow — it marks a window, not a parse.
+ * dishwasher safe"), one further for "cannot" and for contractions — their
+ * negation occupies two tokens ("isn t") and must still reach the noun in
+ * "can't go in the dishwasher" — plus the token before "free" ("bpa free")
+ * and up to two after it ("free of bpa"). Deliberately shallow — it marks a
+ * window, not a parse.
  * Windows do not cross clause boundaries (2026-11-18 round 2, found by the
  * honest-copy controls): "Not dishwasher safe. Stoneware mug." must not mark
  * "stoneware", and notes "BPA-free glaze, eco-friendly studio packaging" must
@@ -596,6 +652,21 @@ function negatedPositions(rawText: string): Set<number> {
       const token = tokens[index]!;
       if (NEGATOR_TOKENS.has(token)) {
         for (let reach = 1; reach <= 3; reach++) mark(index + reach);
+      } else if (token === "cannot") {
+        // "cannot go in the dishwasher" puts the contradicted noun one token
+        // past the plain-negator reach, so this window runs one further —
+        // still shallow, still clause-bounded.
+        for (let reach = 1; reach <= 4; reach++) mark(index + reach);
+      } else if (
+        CONTRACTION_NEGATOR_FRAGMENTS.has(token) &&
+        tokens[index + 1] === "t"
+      ) {
+        // "isn't dishwasher safe" normalizes to "isn t dishwasher safe": the
+        // negation occupies two tokens, so the window starts one later and
+        // reaches four — far enough to keep the noun in "can't go in the
+        // dishwasher" inside it. Clause-bounded like every window, so an
+        // honest claim in the next clause is never swallowed.
+        for (let reach = 2; reach <= 5; reach++) mark(index + reach);
       } else if (token === "free") {
         mark(index - 1);
         mark(index + 1);
@@ -758,7 +829,10 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
     const termUnits = new Set(
       term.words
         .map((word) => UNIT_ALIASES[word])
-        .filter((unit): unit is string => unit !== undefined),
+        .filter((unit): unit is string => unit !== undefined)
+        // Volume folds to ml (2026-11-18 round 3), so the "liter"/"litre"
+        // terms match the same canonical pairs the copy and notes carry.
+        .map((unit) => (unit === "liter" ? "ml" : unit)),
     );
     if (termUnits.size > 0) {
       const asserted = copyPairs.filter((pair) => termUnits.has(pair.unit));

@@ -1054,3 +1054,264 @@ describe("round-2 defects — attached units, word numerals, bidirectional negat
     ).toEqual(["oz"]);
   });
 });
+
+describe("round-3 defects — contraction negations both ways, ml↔l normalisation (2026-11-18)", () => {
+  /**
+   * The manager's 220-case probe at e8c1372 caught what round 2 missed: the
+   * negation fix handled "not/never/no/without" but not contractions, so
+   * "isn't dishwasher safe" from affirmative notes PASSED across all eight
+   * output fields, and the honest twin — notes "not dishwasher safe", copy
+   * "isn't dishwasher safe" — was REJECTED. Polarity is now compared on both
+   * sides (contractions count as negators, straight ' and curly ’ alike), so
+   * every form below carries both a reject case (affirmative notes + negated
+   * copy) and its honest twin (negated notes + the same negated copy), each
+   * exercised as tone × output field exactly as round 2 did.
+   */
+
+  const toneIds: ToneId[] = TONES.map((tone) => tone.id);
+  expect(toneIds).toEqual(["confident", "friendly", "technical", "playful"]);
+
+  const PLACEMENTS = [
+    "title",
+    "bullet 1",
+    "bullet 2",
+    "bullet 3",
+    "bullet 4",
+    "bullet 5",
+    "description",
+    "metaDescription",
+  ] as const;
+  type Placement = (typeof PLACEMENTS)[number];
+
+  function copyWithClaimIn(placement: Placement, claim: string): CopyBlocks {
+    const bullets = [
+      "Stoneware body",
+      "Everyday use",
+      "Simple form",
+      "Sold individually",
+      "For coffee or tea",
+    ];
+    const copy: CopyBlocks = {
+      title: "Stoneware Mug",
+      bullets,
+      description: "A stoneware mug for everyday use.",
+      metaDescription: "Stoneware mug for everyday use.",
+    };
+    if (placement === "title") {
+      copy.title = `Stoneware Mug, ${claim}`;
+    } else if (placement === "description") {
+      copy.description = `A stoneware mug for everyday use. ${claim}.`;
+    } else if (placement === "metaDescription") {
+      copy.metaDescription = `${claim}. Stoneware mug.`;
+    } else {
+      copy.bullets[Number(placement.slice("bullet ".length)) - 1] = claim;
+    }
+    return copy;
+  }
+
+  function gridFailures(
+    notes: string,
+    claim: string,
+    want: "reject" | "accept",
+    wantedTerm?: string,
+  ): string[] {
+    const failures: string[] = [];
+    const args = { notes, productName: "Stoneware Mug" };
+    for (const tone of toneIds) {
+      for (const placement of PLACEMENTS) {
+        const violations = findUnsupportedClaims(
+          copyWithClaimIn(placement, claim),
+          args,
+        ).map((hit) => hit.term);
+        if (want === "accept" && violations.length > 0) {
+          failures.push(
+            `${tone}/${placement}: rejected [${violations.join(", ")}]`,
+          );
+        }
+        if (
+          want === "reject" &&
+          !(
+            wantedTerm !== undefined &&
+            violations.length === 1 &&
+            violations[0] === wantedTerm
+          )
+        ) {
+          failures.push(
+            `${tone}/${placement}: got [${violations.join(", ")}], want exactly ["${wantedTerm}"]`,
+          );
+        }
+      }
+    }
+    return failures;
+  }
+
+  /** The 16 negator forms round 3 closed; the copy wording matches the probe. */
+  const CONTRACTION_CASES: ReadonlyArray<{
+    form: string;
+    claim: string;
+    noun: string;
+  }> = [
+    { form: "isn't", claim: "isn't dishwasher safe", noun: "dishwasher" },
+    { form: "aren't", claim: "aren't microwave safe", noun: "microwave" },
+    { form: "wasn't", claim: "wasn't dishwasher safe", noun: "dishwasher" },
+    { form: "weren't", claim: "weren't dishwasher safe", noun: "dishwasher" },
+    { form: "doesn't", claim: "doesn't survive the dishwasher", noun: "dishwasher" },
+    { form: "don't", claim: "don't survive the dishwasher", noun: "dishwasher" },
+    { form: "didn't", claim: "didn't survive the dishwasher", noun: "dishwasher" },
+    { form: "can't", claim: "can't go in the dishwasher", noun: "dishwasher" },
+    { form: "cannot", claim: "cannot go in the dishwasher", noun: "dishwasher" },
+    { form: "couldn't", claim: "couldn't go in the dishwasher", noun: "dishwasher" },
+    { form: "shouldn't", claim: "shouldn't go in the dishwasher", noun: "dishwasher" },
+    { form: "wouldn't", claim: "wouldn't go in the dishwasher", noun: "dishwasher" },
+    { form: "hasn't", claim: "hasn't been dishwasher safe", noun: "dishwasher" },
+    { form: "haven't", claim: "haven't been dishwasher safe", noun: "dishwasher" },
+    { form: "hadn't", claim: "hadn't been dishwasher safe", noun: "dishwasher" },
+    { form: "won't", claim: "won't survive the dishwasher", noun: "dishwasher" },
+  ];
+
+  test("probe B — every negated contraction from affirmative notes is rejected in every tone and field", () => {
+    const failures: string[] = [];
+    for (const { claim, noun } of CONTRACTION_CASES) {
+      failures.push(
+        ...gridFailures(`${noun} safe stoneware mug`, claim, "reject", noun),
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("probe C — honest twins: the notes' own negation restated as a contraction ships", () => {
+    const failures: string[] = [];
+    for (const { claim, noun } of CONTRACTION_CASES) {
+      failures.push(
+        ...gridFailures(
+          `not ${noun} safe stoneware mug`,
+          claim,
+          "accept",
+        ),
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("probe C — the honest twin that was blocked: notes 'not dishwasher safe', copy \"isn't dishwasher safe\"", () => {
+    // The exact manager reproduction, spelled out: at e8c1372 this was
+    // REJECTED (a paying customer's honest listing refused to ship).
+    expect(
+      gridFailures(
+        "not dishwasher safe stoneware mug",
+        "isn't dishwasher safe",
+        "accept",
+      ),
+    ).toEqual([]);
+  });
+
+  test("polarity is compared, not keyword-matched — a contraction in the notes grounds 'not' in the copy", () => {
+    const failures: string[] = [];
+    failures.push(
+      ...gridFailures(
+        "isn't dishwasher safe stoneware mug",
+        "not dishwasher safe",
+        "accept",
+      ),
+    );
+    // And a negation must still reject the AFFIRMATIVE copy from the same notes.
+    failures.push(
+      ...gridFailures(
+        "isn't dishwasher safe stoneware mug",
+        "dishwasher safe",
+        "reject",
+        "dishwasher",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("curly apostrophes negate identically to straight ones, both directions", () => {
+    const failures: string[] = [];
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug",
+        "isn’t dishwasher safe",
+        "reject",
+        "dishwasher",
+      ),
+    );
+    failures.push(
+      ...gridFailures(
+        "not dishwasher safe stoneware mug",
+        "isn’t dishwasher safe",
+        "accept",
+      ),
+    );
+    // A curly contraction in the NOTES is the merchant's own negation.
+    failures.push(
+      ...gridFailures(
+        "isn’t dishwasher safe stoneware mug",
+        "not dishwasher safe",
+        "accept",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("contraction windows stay clause-bounded and bare fragments never negate", () => {
+    const failures: string[] = [];
+    // The window must not swallow the next clause's honest words…
+    failures.push(
+      ...gridFailures(
+        "not dishwasher safe, stoneware body",
+        "isn't dishwasher safe. Stoneware body, everyday use.",
+        "accept",
+      ),
+    );
+    // …and "can hold" (a real word before a real word) is not a negation —
+    // the claim after it still grounds from the notes.
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug, 350 ml",
+        "can hold 350 ml",
+        "accept",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("probe D — a converted volume ('0.5 l capacity' from notes '350 ml') is rejected", () => {
+    const failures: string[] = [];
+    // Bare "l" (spaced and attached) raises the "l" unit term; the spelled-out
+    // "liter"/"litre" forms raise their own word term. In every spelling the
+    // asserted volume (500 ml) is not the notes' 350 ml.
+    for (const claim of ["0.5 l capacity", "0.5l capacity"]) {
+      failures.push(
+        ...gridFailures("350 ml stoneware mug", claim, "reject", "l"),
+      );
+    }
+    for (const { claim, term } of [
+      { claim: "0.5 liter capacity", term: "liter" },
+      { claim: "0.5 litre capacity", term: "litre" },
+    ]) {
+      failures.push(
+        ...gridFailures("350 ml stoneware mug", claim, "reject", term),
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("probe D honest twins — the same amount in either spelling ships, both directions", () => {
+    const failures: string[] = [];
+    // Notes "500 ml", copy "0.5 l" — one true measurement, two spellings.
+    for (const claim of ["0.5 l capacity", "0.5l capacity", "0.5 liter capacity"]) {
+      failures.push(
+        ...gridFailures("500 ml stoneware mug", claim, "accept"),
+      );
+    }
+    // Notes "0.5 l", copy "500 ml" — the mirror direction.
+    failures.push(
+      ...gridFailures("0.5 l stoneware mug", "500 ml capacity", "accept"),
+    );
+    failures.push(
+      ...gridFailures("0.5 l stoneware mug", "0.5 l capacity", "accept"),
+    );
+    expect(failures).toEqual([]);
+  });
+});
