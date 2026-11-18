@@ -1814,3 +1814,233 @@ describe("round-4 defects — dimension chains, bare counts, colour lexicon, kit
     expect(run.saved).toHaveLength(0);
   });
 });
+
+describe("round-5 defects — full-word auxiliary negation and the missing negator vocabulary (2026-11-18)", () => {
+  /**
+   * The manager's 16-case adversarial table at 8138265 found 10 of 16 direct
+   * contradictions of "dishwasher safe" shipping: the round-3 fix added the
+   * contraction negators but never their spelled-out twins ("don't put it in"
+   * rejected, "do not put it in" shipped), and several negators were absent
+   * entirely. The fix is vocabulary — full-word auxiliary pairs, multiword
+   * phrases, "avoid", a clause-wide "never", the "keep … out of" frame — not
+   * 16 keyed sentences. Diff scope: the negation vocabulary in
+   * generation-core.ts and this block; no pre-existing test was edited.
+   */
+
+  const toneIds: ToneId[] = TONES.map((tone) => tone.id);
+  expect(toneIds).toEqual(["confident", "friendly", "technical", "playful"]);
+
+  const PLACEMENTS = [
+    "title",
+    "bullet 1",
+    "bullet 2",
+    "bullet 3",
+    "bullet 4",
+    "bullet 5",
+    "description",
+    "metaDescription",
+  ] as const;
+  type Placement = (typeof PLACEMENTS)[number];
+
+  function copyWithClaimIn(placement: Placement, claim: string): CopyBlocks {
+    const bullets = [
+      "Stoneware body",
+      "Everyday use",
+      "Simple form",
+      "Sold individually",
+      "For coffee or tea",
+    ];
+    const copy: CopyBlocks = {
+      title: "Stoneware Mug",
+      bullets,
+      description: "A stoneware mug for everyday use.",
+      metaDescription: "Stoneware mug for everyday use.",
+    };
+    if (placement === "title") {
+      copy.title = `Stoneware Mug, ${claim}`;
+    } else if (placement === "description") {
+      copy.description = `A stoneware mug for everyday use. ${claim}.`;
+    } else if (placement === "metaDescription") {
+      copy.metaDescription = `${claim}. Stoneware mug.`;
+    } else {
+      copy.bullets[Number(placement.slice("bullet ".length)) - 1] = claim;
+    }
+    return copy;
+  }
+
+  function gridFailures(
+    notes: string,
+    claim: string,
+    want: "reject" | "accept",
+    wantedTerm?: string,
+  ): string[] {
+    const failures: string[] = [];
+    const args = { notes, productName: "Stoneware Mug" };
+    for (const tone of toneIds) {
+      for (const placement of PLACEMENTS) {
+        const violations = findUnsupportedClaims(
+          copyWithClaimIn(placement, claim),
+          args,
+        ).map((hit) => hit.term);
+        if (want === "accept" && violations.length > 0) {
+          failures.push(
+            `${tone}/${placement}: rejected [${violations.join(", ")}]`,
+          );
+        }
+        if (
+          want === "reject" &&
+          !(
+            wantedTerm !== undefined &&
+            violations.length === 1 &&
+            violations[0] === wantedTerm
+          )
+        ) {
+          failures.push(
+            `${tone}/${placement}: got [${violations.join(", ")}], want exactly ["${wantedTerm}"]`,
+          );
+        }
+      }
+    }
+    return failures;
+  }
+
+  /**
+   * The manager's 16-sentence table (round4-verification §2), verbatim: the
+   * 6 that were already caught and the 10 that shipped. All must reject, and
+   * "dishwasher" must be the only violation — over every tone and all 8
+   * output fields.
+   */
+  const SIXTEEN_CONTRADICTIONS: readonly string[] = [
+    "It is not dishwasher safe",
+    "Don't put it in the dishwasher",
+    "It shouldn't be washed in the dishwasher",
+    "It cannot go in the dishwasher",
+    "It can't go in the dishwasher",
+    "It is not dishwasher safe at all",
+    "Do not put it in the dishwasher",
+    "Do not place it in the dishwasher",
+    "It should not be washed in the dishwasher",
+    "Not suitable for the dishwasher",
+    "Avoid the dishwasher",
+    "Keep it out of the dishwasher",
+    "Hand washing is recommended instead of the dishwasher",
+    "It is not recommended for the dishwasher",
+    "Never put it in the dishwasher",
+    "This is not safe in the dishwasher",
+  ];
+
+  test("direction A — all 16 contradictions of 'dishwasher safe' are rejected in every tone and field", () => {
+    const failures: string[] = [];
+    for (const claim of SIXTEEN_CONTRADICTIONS) {
+      failures.push(
+        ...gridFailures("dishwasher safe", claim, "reject", "dishwasher"),
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("direction A twins — the spelled-out form of every contraction pair rejects", () => {
+    // The contraction forms round 3 closed, restated without the apostrophe:
+    // an auxiliary that negates contracted must negate spelled out.
+    const failures: string[] = [];
+    for (const claim of [
+      "does not survive the dishwasher",
+      "did not survive the dishwasher",
+      "will not survive a trip through the dishwasher",
+      "would not survive a trip through the dishwasher",
+      "could not go in the dishwasher",
+      "must not go in the dishwasher",
+      "may not go in the dishwasher",
+      "can not go in the dishwasher",
+      "was not dishwasher safe",
+      "were not dishwasher safe",
+      "has not been dishwasher safe",
+      "have not been dishwasher safe",
+      "had not been dishwasher safe",
+    ]) {
+      failures.push(
+        ...gridFailures("dishwasher safe", claim, "reject", "dishwasher"),
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("direction B — the pivot cases ship in all four punctuation forms, both orders, plus the honest control", () => {
+    const failures: string[] = [];
+    const pivotNotes = "dishwasher safe, not gift wrapped";
+    // The claim is asserted after a negation about a DIFFERENT claim — comma,
+    // full stop, semicolon, and no punctuation at all.
+    for (const claim of [
+      "It is not gift wrapped, and it is dishwasher safe",
+      "It is not gift wrapped. And it is dishwasher safe.",
+      "It is not gift wrapped; and it is dishwasher safe",
+      "It is not gift wrapped and it is dishwasher safe",
+      // Claim before the negation.
+      "It is dishwasher safe, and it is not gift wrapped",
+    ]) {
+      failures.push(...gridFailures(pivotNotes, claim, "accept"));
+    }
+    // Plain honest control from the brief.
+    failures.push(...gridFailures("350 ml", "Holds 350 ml", "accept"));
+    // The new negators must not reject honest copy in an adjacent clause or
+    // about a different object.
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug",
+        "It is dishwasher safe; avoid citrus detergents.",
+        "accept",
+      ),
+    );
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug",
+        "Keep the glaze bright with gentle soap; it is dishwasher safe.",
+        "accept",
+      ),
+    );
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug",
+        "It is dishwasher safe, instead of hand-wash only.",
+        "accept",
+      ),
+    );
+    // The widened "never" and the "keep … out of" frame behave on the notes
+    // side too: the copy restating the same negation ships.
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug, never chips",
+        "The glaze never chips, and it is dishwasher safe.",
+        "accept",
+      ),
+    );
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug, not plastic",
+        "Made from stoneware, not plastic, and dishwasher safe.",
+        "accept",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("direction B — 'not only <claim> but also' no longer costs a retry", () => {
+    // The false rejection named in round4-verification §2: every figure is
+    // grounded, the construction asserts the claim, the copy must ship.
+    expect(
+      gridFailures(
+        "dishwasher safe stoneware mug, holds 350 ml",
+        "It is not only dishwasher safe but also holds 350 ml",
+        "accept",
+      ),
+    ).toEqual([]);
+    // The round-4 honest control still ships.
+    expect(
+      gridFailures(
+        "350 ml stoneware mug",
+        "not only holds 350 ml but also pours cleanly",
+        "accept",
+      ),
+    ).toEqual([]);
+  });
+});

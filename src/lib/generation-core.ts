@@ -946,11 +946,28 @@ function chainGrounded(
 // plain window would swallow honest copy like "not only holds 350 ml but
 // also pours cleanly". "cannot" widens with the auxiliaries ("cannot be
 // washed in the dishwasher").
+// Round 5 closes the inverse residual (verified at 8138265): the contractions
+// worked but their SPELLED-OUT twins did not — "don't put it in" rejected
+// while "do not put it in" shipped — and several negators were missing
+// entirely ("avoid", "never" past three tokens, "keep … out of", "not
+// suitable for", "instead of", "not recommended for", "not safe in"). Every
+// auxiliary that negates contracted now negates spelled out (<aux> "not"),
+// and the new negators open the same clause-wide window under the cap —
+// vocabulary, not sentences; the 16-phrase regression table is the test, not
+// the implementation. Two deliberate narrowings, both safe-direction: plain
+// "not/no/without" keep their phrase-local 3-token window, and "is/are not"
+// stay phrase-local too — the plain adjacency already covers them ("is not
+// dishwasher safe"), and a clause-wide window would swallow the honest
+// no-punctuation pivot "it is not gift wrapped and it is dishwasher safe".
+// "not only" now opens no window at all: it asserts what follows ("not only
+// dishwasher safe but also holds 350 ml" is honest copy, was refused).
 // ---------------------------------------------------------------------------
 
-/** The negation forms the notes use: "not X", "no X", "non-X", "without X",
- * "never X" and the "X-free" form. */
-const NEGATOR_TOKENS = new Set(["not", "no", "non", "without", "never"]);
+/** The short phrase-local negation forms: "not X", "no X", "non-X" and
+ * "without X". "never" moved out in round 5 — its object sits past any fixed
+ * window ("never put it in the dishwasher") — and the "X-free" form keeps its
+ * own tiny window below. */
+const NEGATOR_TOKENS = new Set(["not", "no", "non", "without"]);
 
 /**
  * Contraction negators (2026-11-18 round 3), as normalizeText leaves them: an
@@ -979,6 +996,69 @@ const CONTRACTION_NEGATOR_FRAGMENTS = new Set([
 ]);
 
 /**
+ * Full-word auxiliary negators (2026-11-18 round 5): the spelled-out twin of
+ * every contraction pair. "don't put it in the dishwasher" rejected while
+ * "do not put it in the dishwasher" shipped — any auxiliary that negates
+ * contracted must negate spelled out, with the same clause-wide window from
+ * the token after "not". "is"/"are" are deliberately absent: the plain "not"
+ * adjacency already covers them ("is not dishwasher safe"), and a clause-wide
+ * "is not" window would swallow honest coordinated copy — "it is not gift
+ * wrapped and it is dishwasher safe" asserts the claim after "and". "cannot"
+ * is one token and keeps its own branch below; "can not" (two words) is
+ * covered by "can".
+ */
+const AUXILIARY_NOT_NEGATORS = new Set([
+  "do",
+  "does",
+  "did",
+  "was",
+  "were",
+  "has",
+  "have",
+  "had",
+  "will",
+  "would",
+  "should",
+  "could",
+  "can",
+  "must",
+  "may",
+]);
+
+/**
+ * Multiword negators (2026-11-18 round 5): the negation is the PHRASE, and
+ * the refused thing follows it — "not suitable for the dishwasher", "hand
+ * washing is recommended instead of the dishwasher", "it is not safe in the
+ * dishwasher". Exact token sequences, no stemming; the window starts at the
+ * first token after the phrase and runs clause-wide under the cap. Checked
+ * before the plain "not" branch, which would otherwise open its short window
+ * and leave the tail unchecked.
+ */
+const MULTIWORD_NEGATORS: ReadonlyArray<readonly string[]> = [
+  ["not", "suitable", "for"],
+  ["not", "recommended", "for"],
+  ["not", "safe", "in"],
+  ["instead", "of"],
+];
+
+/**
+ * "Keep … out of the dishwasher" (2026-11-18 round 5): the negation is the
+ * frame, not a word — "keep" alone is a claim verb ("keeps drinks hot") and
+ * must never negate by itself. The frame fires only when "out of" follows
+ * within four tokens, and the window starts after "of", where the refused
+ * thing sits ("keep it out of the dishwasher" → "the dishwasher").
+ */
+function keepOutOfWindowStart(
+  tokens: readonly string[],
+  index: number,
+): number {
+  for (let j = index + 1; j <= index + 4 && j + 1 < tokens.length; j++) {
+    if (tokens[j] === "out" && tokens[j + 1] === "of") return j + 2;
+  }
+  return -1;
+}
+
+/**
  * Clause boundaries (round 2) — periods, exclamation/question marks,
  * semicolons, colons, commas and newlines — plus em and en dashes, which
  * marketing copy uses as clause breaks. The ASCII hyphen is deliberately NOT
@@ -1003,17 +1083,19 @@ const SCOPE_BREAKS = new Set([
   "besides",
 ]);
 
-/** Safety cap for the clause-wide auxiliary windows (round 4): a pathological
- * run-on sentence cannot swallow a whole paragraph. */
+/** Safety cap for the clause-wide negation windows (rounds 4-5): a
+ * pathological run-on sentence cannot swallow a whole paragraph. */
 const NEGATION_WINDOW = 10;
 
 /**
  * Token indexes a negation reaches. Plain negators mark the 3 tokens after
  * the negator ("not dishwasher safe") — phrase-local, unchanged since round
- * 2. Auxiliary negations ("cannot", contraction pairs) run clause-wide: from
- * the first token after the negation ("isn t" occupies two, so from
- * fragment+2) up to 10 tokens, stopping at a pivot word. The "free" form
- * keeps its tiny window (the token before "free", two after). Deliberately
+ * 2. Auxiliary negations ("cannot", contraction pairs, their spelled-out
+ * <aux> "not" twins, "never", "avoid", the multiword phrases and the
+ * "keep … out of" frame) run clause-wide: from the first token after the
+ * negation ("isn t" occupies two, so from fragment+2; a multiword phrase
+ * marks from its end) up to 10 tokens, stopping at a pivot word. The "free"
+ * form keeps its tiny window (the token before "free", two after). Deliberately
  * shallow — it marks a window, not a parse.
  * Windows do not cross clause boundaries (2026-11-18 round 2, found by the
  * honest-copy controls): "Not dishwasher safe. Stoneware mug." must not mark
@@ -1041,8 +1123,26 @@ function negatedPositions(rawText: string): Set<number> {
     };
     for (let index = 0; index < tokens.length; index++) {
       const token = tokens[index]!;
+      // Multiword negators fire first: they begin with "not", which would
+      // otherwise take the short plain branch and leave the tail unchecked.
+      const multiword = MULTIWORD_NEGATORS.find((phrase) =>
+        phrase.every((word, wordOffset) => tokens[index + wordOffset] === word),
+      );
+      if (multiword) {
+        markWindow(index + multiword.length, NEGATION_WINDOW);
+        continue;
+      }
       if (NEGATOR_TOKENS.has(token)) {
+        // "not only X but also Y" asserts X — "not only dishwasher safe but
+        // also holds 350 ml" is honest copy that was refused. The
+        // construction negates nothing, so it opens no window at all.
+        if (tokens[index + 1] === "only") continue;
         markWindow(index + 1, 3);
+      } else if (token === "never") {
+        // Round 5: clause-wide like the auxiliaries — "never put it in the
+        // dishwasher" puts the refused thing five tokens out, past any fixed
+        // window.
+        markWindow(index + 1, NEGATION_WINDOW);
       } else if (token === "cannot") {
         markWindow(index + 1, NEGATION_WINDOW);
       } else if (
@@ -1055,6 +1155,22 @@ function negatedPositions(rawText: string): Set<number> {
         // a trip through the dishwasher", still clause-bounded so an honest
         // claim in the next clause is never swallowed.
         markWindow(index + 2, NEGATION_WINDOW);
+      } else if (
+        AUXILIARY_NOT_NEGATORS.has(token) &&
+        tokens[index + 1] === "not"
+      ) {
+        // "do not put it in the dishwasher": the spelled-out twin of the
+        // contraction pair, the same clause-wide window from after "not".
+        markWindow(index + 2, NEGATION_WINDOW);
+      } else if (tokensOverlap(token, "avoid")) {
+        // "avoid the dishwasher", "avoid putting it in the dishwasher": the
+        // refused thing is the object, clause-wide under the cap. Stem
+        // overlap so "avoids"/"avoiding" negate identically; "unavoidable"
+        // shares no stem and never fires.
+        markWindow(index + 1, NEGATION_WINDOW);
+      } else if (tokensOverlap(token, "keep")) {
+        const from = keepOutOfWindowStart(tokens, index);
+        if (from >= 0) markWindow(from, NEGATION_WINDOW);
       } else if (token === "free") {
         mark(index - 1);
         mark(index + 1);
