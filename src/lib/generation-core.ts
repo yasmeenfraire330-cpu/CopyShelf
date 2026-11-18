@@ -422,6 +422,18 @@ function normalizeText(text: string): string {
  * harmless: the result is only ever compared against claim vocabulary, and no
  * claim word is two letters plus those shapes.
  */
+/**
+ * Irregular stem families (2026-11-18 round 6): shallow suffix rules cannot
+ * connect derivational pairs with no shared ending — "weighs" and "weight"
+ * share a root but differ by a whole suffix, so the supported claim "The
+ * weight feels solid in the hand" from notes "weighs 400 g and feels solid in
+ * the hand" rejected on the noun/verb mismatch alone. Used by `groundingStems`
+ * (grounding only — see there), never by the term-presence scan.
+ */
+const IRREGULAR_STEM_GROUPS: ReadonlyArray<readonly string[]> = [
+  ["weigh", "weighs", "weighed", "weighing", "weight", "weights", "weighted"],
+];
+
 function stemsFor(token: string): string[] {
   const out = new Set<string>([token]);
   const add = (value: string) => {
@@ -463,6 +475,34 @@ function stems(token: string): string[] {
   const computed = stemsFor(token);
   if (stemCache.size < 10_000) stemCache.set(token, computed);
   return computed;
+}
+
+/**
+ * Grounding-wide stems (2026-11-18 round 6): the irregular families widen
+ * GROUNDING only — a claim the notes state in a related form supports the
+ * copy ("weighs 400 g" grounds the copy claim word "weight") — and never the
+ * term-presence scan. Widening presence too would fire the "weight" term on
+ * every copy "weighs 900 g" whose notes state only "900 g", rejecting honest
+ * copy (C02/C05 of the round-6 probe caught exactly that).
+ */
+const groundingStemCache = new Map<string, string[]>();
+function groundingStems(token: string): string[] {
+  const cached = groundingStemCache.get(token);
+  if (cached) return cached;
+  const out = new Set<string>(stems(token));
+  for (const group of IRREGULAR_STEM_GROUPS) {
+    if (group.some((member) => out.has(member))) group.forEach((m) => out.add(m));
+  }
+  const widened = [...out];
+  if (groundingStemCache.size < 10_000) groundingStemCache.set(token, widened);
+  return widened;
+}
+
+/** Stem overlap with the grounding-widened families on BOTH sides. */
+function groundingOverlap(a: string, b: string): boolean {
+  const setA = groundingStems(a);
+  const setB = groundingStems(b);
+  return setA.some((stem) => setB.includes(stem));
 }
 
 function tokensOverlap(a: string, b: string): boolean {
@@ -1026,27 +1066,42 @@ const AUXILIARY_NOT_NEGATORS = new Set([
 ]);
 
 /**
- * Multiword negators (2026-11-18 round 5): the negation is the PHRASE, and
- * the refused thing follows it — "not suitable for the dishwasher", "hand
- * washing is recommended instead of the dishwasher", "it is not safe in the
- * dishwasher". Exact token sequences, no stemming; the window starts at the
- * first token after the phrase and runs clause-wide under the cap. Checked
- * before the plain "not" branch, which would otherwise open its short window
- * and leave the tail unchecked.
+ * Multiword negators (2026-11-18 round 5, extended round 6): the negation is
+ * the PHRASE, and the refused thing follows it — "not suitable for the
+ * dishwasher", "hand washing is recommended instead of the dishwasher", "it is
+ * not safe in the dishwasher". Exact token sequences, no stemming; the window
+ * starts at the first token after the phrase and runs clause-wide under the
+ * cap. Checked before the plain "not" branch, which would otherwise open its
+ * short window and leave the tail unchecked.
+ *
+ * Round 6 (2026-11-18) adds the shapes the owner's round-6 brief caught
+ * shipping, not their sentences: "rather than" (B09 — "hand washing is
+ * recommended rather than the dishwasher"), "not safe to" (B10 — the refused
+ * thing sits after the "to", across an "in": "not safe to put this board in
+ * the dishwasher"), and the for-phrases "not rated for" / "not intended for"
+ * (the engineer's disclosed gap plus its sixth-phrasing neighbour). The plain
+ * three-token "not" window already covers the phrase head; these phrases
+ * matter because their object sits past it.
  */
 const MULTIWORD_NEGATORS: ReadonlyArray<readonly string[]> = [
   ["not", "suitable", "for"],
   ["not", "recommended", "for"],
+  ["not", "intended", "for"],
+  ["not", "rated", "for"],
   ["not", "safe", "in"],
+  ["not", "safe", "to"],
   ["instead", "of"],
+  ["rather", "than"],
 ];
 
 /**
  * "Keep … out of the dishwasher" (2026-11-18 round 5): the negation is the
  * frame, not a word — "keep" alone is a claim verb ("keeps drinks hot") and
- * must never negate by itself. The frame fires only when "out of" follows
- * within four tokens, and the window starts after "of", where the refused
- * thing sits ("keep it out of the dishwasher" → "the dishwasher").
+ * must never negate by itself. The frame fires only when "out of" — or, round
+ * 6 (2026-11-18), the shorter twin "off" ("keep this kettle off induction
+ * hobs") — follows within four tokens, and the window starts after it, where
+ * the refused thing sits ("keep it out of the dishwasher" → "the dishwasher",
+ * "keep this kettle off induction hobs" → "induction hobs").
  */
 function keepOutOfWindowStart(
   tokens: readonly string[],
@@ -1054,6 +1109,7 @@ function keepOutOfWindowStart(
 ): number {
   for (let j = index + 1; j <= index + 4 && j + 1 < tokens.length; j++) {
     if (tokens[j] === "out" && tokens[j + 1] === "of") return j + 2;
+    if (tokens[j] === "off") return j + 1;
   }
   return -1;
 }
@@ -1221,6 +1277,134 @@ function occursOnlyNegated(
   );
 }
 
+// ---------------------------------------------------------------------------
+// Comparative and positioning frames (2026-11-18 round 6). D01 and D06 are
+// not negation problems and no claim word fires on them — the invented part
+// is the FRAME'S OBJECT: "keeps drinks warm longer than thinner materials"
+// invents "thinner materials" (the notes never mention another material),
+// "suits both home and office settings" invents "home" and "office". The
+// frame shapes — `<comparative> than <X>` and `<suits / perfect for / ideal
+// for> <X>` — must have the object's first content words grounded in the
+// notes word by word; function words carry no claim. Deliberately NOT a
+// blanket ban on the frame words or on warm/solid/sturdy: those stay claim
+// words under the usual vocabulary, and an explicitly supported frame (E01 —
+// the notes state the whole comparison) passes untouched. Comparative marker
+// shape: the word before "than" ends in "er" (longer, warmer, better);
+// "more/less than" are quantity phrasing, not quality comparatives, and stay
+// outside. Known safe-direction costs (a retry, never a wrong claim): an
+// ungrounded object after "other than"/"rather than" also rejects, puffery
+// like "better than ever" is no longer outside this check's reach, and an
+// invented word sitting third-or-later in a long object slips past the
+// two-content-word window.
+// ---------------------------------------------------------------------------
+
+/** Function words that carry no claim inside a frame's object. */
+const FRAME_STOP_WORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "and",
+  "or",
+  "of",
+  "for",
+  "to",
+  "in",
+  "on",
+  "at",
+  "with",
+  "from",
+  "by",
+  "as",
+  "than",
+  "your",
+  "our",
+  "their",
+  "its",
+  "his",
+  "her",
+  "this",
+  "that",
+  "these",
+  "those",
+  "it",
+  "they",
+  "them",
+  "you",
+  "we",
+  "both",
+  "all",
+  "any",
+  "also",
+  "very",
+  "more",
+  "most",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "being",
+  "am",
+]);
+
+export type FrameHit = { kind: "comparative" | "positioning"; object: string };
+
+/**
+ * The comparative/positioning frames whose object the notes do not ground.
+ * The object is the SHORT phrase a frame compares or positions against: the
+ * next TWO content words (function words skipped), stopping at a pivot word —
+ * not the rest of the clause, which would swallow the next sentence whenever
+ * punctuation is missing ("… longer than thinner materials This listing
+ * describes…"). Two content words cover the audited shapes ("thinner
+ * materials", "home and office"); an invented third word past two grounded
+ * ones is a known safe-direction gap, like the lexicon itself. An object with
+ * no content words makes no claim ("better than that") and is skipped.
+ */
+function ungroundedFrames(
+  copyText: string,
+  groundingTokens: readonly string[],
+): FrameHit[] {
+  const groundedToken = (token: string): boolean =>
+    groundingTokens.some((ground) => groundingOverlap(ground, token));
+  const hits: FrameHit[] = [];
+  for (const piece of copyText.split(CLAUSE_BOUNDARY)) {
+    const tokens = normalizeText(piece).split(" ").filter(Boolean);
+    // Up to two content tokens after a frame trigger.
+    const objectTokens = (from: number): string[] => {
+      const words: string[] = [];
+      for (let i = from; i < tokens.length && words.length < 2; i++) {
+        if (SCOPE_BREAKS.has(tokens[i]!)) break;
+        if (!FRAME_STOP_WORDS.has(tokens[i]!)) words.push(tokens[i]!);
+      }
+      return words;
+    };
+    const rejectIfUngrounded = (kind: FrameHit["kind"], from: number): void => {
+      const words = objectTokens(from);
+      if (words.length === 0) return;
+      if (words.every(groundedToken)) return;
+      hits.push({ kind, object: words.join(" ") });
+    };
+    for (let index = 0; index < tokens.length; index++) {
+      const token = tokens[index]!;
+      if (token === "than") {
+        const marker = tokens[index - 1] ?? "";
+        if (marker.length >= 5 && marker.endsWith("er")) {
+          rejectIfUngrounded("comparative", index + 1);
+        }
+      } else if (tokensOverlap(token, "suits")) {
+        rejectIfUngrounded("positioning", index + 1);
+      } else if (
+        (tokensOverlap(token, "ideal") || tokensOverlap(token, "perfect")) &&
+        tokens[index + 1] === "for"
+      ) {
+        rejectIfUngrounded("positioning", index + 2);
+      }
+    }
+  }
+  return hits;
+}
+
 export type ClaimHit = {
   family: ClaimFamily;
   term: string;
@@ -1259,6 +1443,11 @@ export type ClaimScanArgs = {
  *   cannot ground an affirmative copy occurrence, and a term the notes state
  *   affirmatively cannot ground a copy occurrence that sits wholly inside a
  *   negation window.
+ * - a comparative frame ("<comparative> than <X>") or a positioning frame
+ *   ("suits/perfect for/ideal for <X>") must have every content word of <X>
+ *   grounded in the notes — "keeps drinks warm longer than thinner materials"
+ *   and "suits both home and office settings" shipped because no claim word
+ *   fires on the frame's invented object (round 6, 2026-11-18).
  * All remain denylist-shaped heuristics, not fact verification.
  */
 export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
@@ -1269,8 +1458,10 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
   ].join(" ");
   const grounding = normalizeText(groundingSource);
   const groundingTokens = grounding ? grounding.split(" ") : [];
+  // Grounding uses the widened irregular families (round 6): notes "weighs
+  // 400 g" support the copy claim word "weight". Presence above stays narrow.
   const grounded = (word: string): boolean =>
-    groundingTokens.some((token) => tokensOverlap(token, word));
+    groundingTokens.some((token) => groundingOverlap(token, word));
 
   // Every measurement the merchant's input states, normalised to a canonical
   // base: "350 ml" grounds copy "350 ml" and copy "0.35 l", but not copy
@@ -1425,6 +1616,23 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
         seen.add(key);
         hits.push({ family: "physical", term: "count", grounded: false });
       }
+    }
+  }
+
+  // Comparative and positioning frames (round 6): "longer than thinner
+  // materials" and "suits both home and office settings" shipped because no
+  // claim word fires on the frame's invented object. Every content word of a
+  // frame's object must be grounded in the notes — a synthetic hit, like the
+  // counts above, with the frame kind naming the shape.
+  for (const frame of ungroundedFrames(copyText, groundingTokens)) {
+    const key = `frame:${frame.kind}:${frame.object}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      hits.push({
+        family: "performance",
+        term: `${frame.kind}: ${frame.object}`,
+        grounded: false,
+      });
     }
   }
   return hits;

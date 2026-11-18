@@ -2044,3 +2044,155 @@ describe("round-5 defects — full-word auxiliary negation and the missing negat
     ).toEqual([]);
   });
 });
+
+describe("round-6 defects — the five shipping claims, `not rated for`, and the supported solid-weight false rejection (2026-11-18)", () => {
+  /**
+   * The owner's round-6 brief (launch-kit/brief-fact-check-round6-2026-11-18):
+   * five claims still shipped at b6e2c0a — three negation-vocabulary gaps
+   * (B05 "keep … off", B09 "rather than", B10 "not safe to … in", plus the
+   * engineer's disclosed "not rated for" and its "not intended for" twin),
+   * and two that no negator or claim word ever fired on (D01's ungrounded
+   * comparative, D06's ungrounded positioning). The same round wrongly
+   * rejected E02 — the honestly supported "solid weight" claim — on the
+   * noun/verb mismatch weight/weighs. The frames are a grounded-object check,
+   * not a ban on the frame words; E01–E05 pin the explicitly supported claims
+   * that must keep passing.
+   */
+
+  const FILLER = [
+    "This listing describes the item using only the details supplied by the maker, and nothing beyond them.",
+    "If a detail you need is missing, send a message and it will be answered before you order.",
+    "Orders are checked and packed before they are sent out.",
+    "Colours may look slightly different from screen to screen.",
+    "Questions are welcome before or after an order is placed.",
+  ].join(" ");
+
+  /** Well-formed copy whose claim sits in bullet 1 and the description. */
+  function leadCopy(lead: string): CopyBlocks {
+    let description = lead;
+    while (description.split(/\s+/).filter(Boolean).length < 102) {
+      description = `${description} ${FILLER}`;
+    }
+    return {
+      title: "Product listing",
+      bullets: [
+        lead,
+        "Details are listed exactly as supplied",
+        "Sold as described",
+        "Questions answered before ordering",
+        "Packed with care",
+      ],
+      description,
+      metaDescription: "Product details as supplied.",
+    };
+  }
+
+  const violations = (lead: string, notes: string): string[] =>
+    findUnsupportedClaims(leadCopy(lead), {
+      notes,
+      productName: "Kitchen item",
+      category: "Home",
+    }).map((hit) => hit.term);
+
+  const KETTLE =
+    "induction hob compatible, 1.7 l capacity, brushed steel finish, 22 x 22 x 24 cm, 900 g";
+  const BOARD =
+    "dishwasher safe, 38 x 28 x 2 cm, bamboo, 1.1 kg, not suitable for a microwave";
+  const MUG = "blue ceramic mug, 350 ml, dishwasher safe, glazed finish";
+
+  test("B05/B09/B10 and the disclosed `not rated for` reject — vocabulary, not sentences", () => {
+    // "keep … off" joins "keep … out of" as a frame.
+    expect(violations("Keep this kettle off induction hobs", KETTLE)).toContain(
+      "induction",
+    );
+    // "rather than" joins "instead of".
+    expect(
+      violations(
+        "Hand washing is recommended rather than the dishwasher",
+        BOARD,
+      ),
+    ).toContain("dishwasher");
+    // "not safe to … in" — the refused thing sits past the plain "not" window.
+    expect(
+      violations("It is not safe to put this board in the dishwasher", BOARD),
+    ).toContain("dishwasher");
+    // The disclosed gap plus its sixth-phrasing neighbour.
+    expect(
+      violations("This board is not rated for the dishwasher", BOARD),
+    ).toEqual(["dishwasher"]);
+    expect(
+      violations("This board is not intended for the dishwasher", BOARD),
+    ).toEqual(["dishwasher"]);
+  });
+
+  test("D01/D06 reject on the ungrounded frame object — comparative and positioning", () => {
+    expect(
+      violations("Ceramic keeps drinks warm longer than thinner materials", MUG),
+    ).toEqual(["comparative: thinner materials"]);
+    expect(
+      violations(
+        "Quietly confident design suits both home and office settings",
+        MUG,
+      ),
+    ).toEqual(["positioning: home office"]);
+  });
+
+  test("E01–E05 — explicitly supported claims still pass, warm/solid/sturdy included", () => {
+    expect(
+      violations(
+        "Ceramic keeps drinks warm longer than thinner materials",
+        `${MUG}, keeps drinks warm longer than thinner materials`,
+      ),
+    ).toEqual([]);
+    // The noun/verb mismatch: copy "weight" grounds from notes "weighs".
+    expect(
+      violations(
+        "The weight feels solid in the hand",
+        `${MUG}, weighs 400 g and feels solid in the hand`,
+      ),
+    ).toEqual([]);
+    expect(
+      violations("This is a sturdy mug", `${MUG}, sturdy thick-walled ceramic`),
+    ).toEqual([]);
+    expect(violations("Weighs 400 g", `${MUG}, weighs 400 g`)).toEqual([]);
+    expect(
+      violations(
+        "Ceramic keeps drinks warm for about an hour",
+        `${MUG}, keeps drinks warm for about an hour`,
+      ),
+    ).toEqual([]);
+  });
+
+  test("supported frames pass — no blanket ban on than/suits phrasing", () => {
+    expect(
+      violations(
+        "Suits both home and office settings",
+        `${MUG}, suitable for home and office use`,
+      ),
+    ).toEqual([]);
+    expect(
+      violations(
+        "Warmer than stainless steel mugs",
+        `${MUG}, warmer than stainless steel mugs`,
+      ),
+    ).toEqual([]);
+  });
+
+  test("weighs-only notes still ground value claims without firing the weight term", () => {
+    // The C02/C05 class: copy "weighs 900 g" from notes "900 g" is honest —
+    // the widened weight/weighs family must widen grounding only, never the
+    // term-presence scan.
+    expect(
+      violations(
+        "Measures 22 x 22 x 24 cm, weighs 900 g, finished in brushed steel",
+        KETTLE,
+      ),
+    ).toEqual([]);
+    expect(
+      violations(
+        "Measures 38 x 28 x 2 cm, made of bamboo, weighs 1.1 kg, and is dishwasher safe",
+        BOARD,
+      ),
+    ).toEqual([]);
+  });
+});
