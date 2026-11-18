@@ -1315,3 +1315,502 @@ describe("round-3 defects — contraction negations both ways, ml↔l normalisat
     expect(failures).toEqual([]);
   });
 });
+
+describe("round-4 defects — dimension chains, bare counts, colour lexicon, kitchen units, conversions, negation windows (2026-11-18)", () => {
+  /**
+   * The manager's expanded 85-case audit at e8c1372 found ten gaps the round-3
+   * code still had — four silent wrong-claim paths the owner decided to FIX
+   * rather than document, plus the refused honest conversions and the
+   * negation-window residual verified at 436df10. Every case below is the
+   * audit's own case id, and every defect carries its honest twin, because
+   * over-rejection blocks a paying merchant's accurate copy exactly as a
+   * missed catch ships a wrong one. Diff scope: nothing here existed at
+   * e8c1372; no pre-existing test was edited.
+   *
+   * The fact gate runs after generation, identically for all four tones: tone
+   * shapes the prompt, never the validation. findUnsupportedClaims takes no
+   * tone argument, so the scan is tone-independent by construction — the
+   * tone × output-field grids below pin that against every spelling of every
+   * defect rather than implying tone-sensitive behaviour.
+   */
+
+  const toneIds: ToneId[] = TONES.map((tone) => tone.id);
+  expect(toneIds).toEqual(["confident", "friendly", "technical", "playful"]);
+
+  const PLACEMENTS = [
+    "title",
+    "bullet 1",
+    "bullet 2",
+    "bullet 3",
+    "bullet 4",
+    "bullet 5",
+    "description",
+    "metaDescription",
+  ] as const;
+  type Placement = (typeof PLACEMENTS)[number];
+
+  function copyWithClaimIn(placement: Placement, claim: string): CopyBlocks {
+    const bullets = [
+      "Stoneware body",
+      "Everyday use",
+      "Simple form",
+      "Sold individually",
+      "For coffee or tea",
+    ];
+    const copy: CopyBlocks = {
+      title: "Stoneware Mug",
+      bullets,
+      description: "A stoneware mug for everyday use.",
+      metaDescription: "Stoneware mug for everyday use.",
+    };
+    if (placement === "title") {
+      copy.title = `Stoneware Mug, ${claim}`;
+    } else if (placement === "description") {
+      copy.description = `A stoneware mug for everyday use. ${claim}.`;
+    } else if (placement === "metaDescription") {
+      copy.metaDescription = `${claim}. Stoneware mug.`;
+    } else {
+      copy.bullets[Number(placement.slice("bullet ".length)) - 1] = claim;
+    }
+    return copy;
+  }
+
+  function gridFailures(
+    notes: string,
+    claim: string,
+    want: "reject" | "accept",
+    wantedTerm?: string,
+  ): string[] {
+    const failures: string[] = [];
+    const args = { notes, productName: "Stoneware Mug" };
+    for (const tone of toneIds) {
+      for (const placement of PLACEMENTS) {
+        const violations = findUnsupportedClaims(
+          copyWithClaimIn(placement, claim),
+          args,
+        ).map((hit) => hit.term);
+        if (want === "accept" && violations.length > 0) {
+          failures.push(
+            `${tone}/${placement}: rejected [${violations.join(", ")}]`,
+          );
+        }
+        if (
+          want === "reject" &&
+          !(
+            wantedTerm !== undefined &&
+            violations.length === 1 &&
+            violations[0] === wantedTerm
+          )
+        ) {
+          failures.push(
+            `${tone}/${placement}: got [${violations.join(", ")}], want exactly ["${wantedTerm}"]`,
+          );
+        }
+      }
+    }
+    return failures;
+  }
+
+  test("M03/M06 — a dimension chain with an invented figure is rejected in every tone and field", () => {
+    const failures: string[] = [];
+    // Only the figure adjacent to the unit used to be checked; the first two
+    // figures of "40 x 20 x 10 cm" were invisible and the copy shipped.
+    failures.push(
+      ...gridFailures(
+        "30 x 20 x 10 cm stoneware mug",
+        "measures 40 x 20 x 10 cm",
+        "reject",
+        "cm",
+      ),
+    );
+    failures.push(
+      ...gridFailures(
+        "30 x 20 x 10 cm stoneware mug",
+        "measures 30 x 20 x 15 cm",
+        "reject",
+        "cm",
+      ),
+    );
+    // And a reordered chain is a different product, not a restatement.
+    failures.push(
+      ...gridFailures(
+        "30 x 20 x 10 cm stoneware mug",
+        "measures 20 x 30 x 10 cm",
+        "reject",
+        "cm",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("M01/M02 — honest chains ship: identical, multiplication sign, contiguous subset, converted units", () => {
+    const failures: string[] = [];
+    const notes = "30 x 20 x 10 cm stoneware mug";
+    // The audit's own honest twins, exactly as written there.
+    failures.push(...gridFailures(notes, "measures 30 x 20 x 10 cm", "accept"));
+    failures.push(
+      ...gridFailures(notes, "measures 30 × 20 × 10 cm", "accept"),
+    );
+    // A shorter honest restatement of the same chain ships.
+    failures.push(...gridFailures(notes, "measures 20 x 10 cm", "accept"));
+    // The same figures honestly converted to mm ship too.
+    failures.push(
+      ...gridFailures(notes, "measures 300 x 200 x 100 mm", "accept"),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("Q01/Q05 — a bare count the notes never state is rejected in every tone and field", () => {
+    const failures: string[] = [];
+    failures.push(
+      ...gridFailures("set of 4 stoneware mugs", "set of 6", "reject", "count"),
+    );
+    failures.push(
+      ...gridFailures("set of 4 stoneware mugs", "set of 8", "reject", "count"),
+    );
+    failures.push(
+      ...gridFailures(
+        "set of 4 stoneware mugs",
+        "an eight-piece set",
+        "reject",
+        "count",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("Q02/Q03/Q04 — the notes' own count ships in every spelling: set of 4, four-piece, 4 pcs, 6-pack", () => {
+    const failures: string[] = [];
+    const notes = "set of 4 stoneware mugs";
+    failures.push(...gridFailures(notes, "set of 4", "accept"));
+    failures.push(...gridFailures(notes, "a four-piece set", "accept"));
+    failures.push(...gridFailures(notes, "4 pcs", "accept"));
+    // The audit's Q04: notes "pack of 6", copy "6-pack".
+    failures.push(
+      ...gridFailures("pack of 6 stoneware mugs", "6-pack", "accept"),
+    );
+    failures.push(
+      ...gridFailures("pack of 6 stoneware mugs", "six-pack", "accept"),
+    );
+    failures.push(
+      ...gridFailures("pack of 6 stoneware mugs", "pack of 6", "accept"),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("K01/K04/K06 — a colour or finish the notes never name is rejected in every tone and field", () => {
+    const failures: string[] = [];
+    failures.push(
+      ...gridFailures("sage green stoneware mug", "forest green", "reject", "forest"),
+    );
+    failures.push(
+      ...gridFailures("white stoneware mug", "black", "reject", "black"),
+    );
+    failures.push(
+      ...gridFailures(
+        "matte black stoneware mug",
+        "glossy black",
+        "reject",
+        "glossy",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("K02/K03/K05 — stated colours ship, including the notes' own colour shortened", () => {
+    const failures: string[] = [];
+    const notes = "sage green stoneware mug";
+    failures.push(...gridFailures(notes, "sage green", "accept"));
+    // K03 is the delicate one: a SHORTER colour the notes contain must pass —
+    // no exact-phrase requirement.
+    failures.push(...gridFailures(notes, "green", "accept"));
+    failures.push(
+      ...gridFailures("matte black stoneware mug", "matte black", "accept"),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("F03 — an invented volume in an out-of-vocabulary unit is rejected in every tone and field", () => {
+    const failures: string[] = [];
+    // "cups" was no unit and no term, so "two and a half cups" was never
+    // examined and shipped from notes that say only "350 ml".
+    failures.push(
+      ...gridFailures(
+        "350 ml stoneware mug",
+        "holds two and a half cups",
+        "reject",
+        "cup",
+      ),
+    );
+    failures.push(
+      ...gridFailures("2 cups stoneware mug", "holds 16 cups", "reject", "cup"),
+    );
+    failures.push(
+      ...gridFailures(
+        "1 quart stoneware mug",
+        "holds 3 gallons",
+        "reject",
+        "gallon",
+      ),
+    );
+    failures.push(
+      ...gridFailures("350 ml stoneware mug", "340 g capacity", "reject", "g"),
+    );
+    // Fluid vs dry: the copy claims avoirdupois ounces the notes never state.
+    failures.push(
+      ...gridFailures("12 fl oz stoneware mug", "12 oz capacity", "reject", "oz"),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("F03 honest twins — stated kitchen units ship in every spelling", () => {
+    const failures: string[] = [];
+    failures.push(
+      ...gridFailures("350 ml stoneware mug", "holds 350 ml", "accept"),
+    );
+    failures.push(
+      ...gridFailures("2 cups stoneware mug", "holds 2 cups", "accept"),
+    );
+    failures.push(
+      ...gridFailures("1 gallon stoneware mug", "holds 1 gallon", "accept"),
+    );
+    failures.push(
+      ...gridFailures("340 g stoneware mug", "340 g capacity", "accept"),
+    );
+    failures.push(
+      ...gridFailures("12 fl oz stoneware mug", "holds 12 fl oz", "accept"),
+    );
+    // The honest fluid-ounce restatement: notes "fl oz", copy "fluid ounces" —
+    // same liquid amount, different spelling.
+    failures.push(
+      ...gridFailures(
+        "12 fl oz stoneware mug",
+        "holds 12 fluid ounces",
+        "accept",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("V01/V03/V05/V06/F02/F04 — honest conversions and fractions now ship instead of costing a retry", () => {
+    const failures: string[] = [];
+    // Every case is the owner's decision from the brief's table.
+    failures.push(
+      ...gridFailures("500 ml stoneware mug", "0.5 liter capacity", "accept"),
+    );
+    failures.push(
+      ...gridFailures("1 kg stoneware mug", "1000 grams", "accept"),
+    );
+    failures.push(
+      ...gridFailures("12 oz stoneware mug", "340 grams", "accept"),
+    );
+    failures.push(
+      ...gridFailures("30 cm stoneware mug", "300 mm wide", "accept"),
+    );
+    failures.push(
+      ...gridFailures("1/2 inch stoneware mug", "0.5 inch", "accept"),
+    );
+    failures.push(
+      ...gridFailures("half a liter stoneware mug", "0.5 liter capacity", "accept"),
+    );
+    // Fractions cross notation: word half grounds the digit fraction.
+    failures.push(
+      ...gridFailures("1/2 cup stoneware mug", "half a cup", "accept"),
+    );
+    // Honest rounded conversions of exactly the stated mass.
+    failures.push(
+      ...gridFailures("2 lb stoneware mug", "907 grams", "accept"),
+    );
+    failures.push(
+      ...gridFailures("12 fl oz stoneware mug", "holds 355 ml", "accept"),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("V02/V04/V07/V08/D01/D05/D06/F01/F06 — the wrong-value twins still reject; the tolerance never swallows a real difference", () => {
+    const failures: string[] = [];
+    failures.push(
+      ...gridFailures("350 ml stoneware mug", "0.5 liter capacity", "reject", "liter"),
+    );
+    failures.push(
+      ...gridFailures("1 kg stoneware mug", "2 kg", "reject", "kg"),
+    );
+    failures.push(
+      ...gridFailures("30 cm stoneware mug", "20 cm wide", "reject", "cm"),
+    );
+    // 2 lb is 907.18 g — "900 grams" is 0.79% off, outside the tolerance.
+    failures.push(
+      ...gridFailures("2 lb stoneware mug", "900 grams", "reject", "gram"),
+    );
+    failures.push(
+      ...gridFailures("350 ml stoneware mug", "350.5 ml capacity", "reject", "ml"),
+    );
+    failures.push(
+      ...gridFailures("1.5 kg stoneware mug", "1.75 kg", "reject", "kg"),
+    );
+    failures.push(
+      ...gridFailures("350 ml stoneware mug", "3.5 ml capacity", "reject", "ml"),
+    );
+    failures.push(
+      ...gridFailures("350 ml stoneware mug", "half a liter capacity", "reject", "liter"),
+    );
+    failures.push(
+      ...gridFailures(
+        "350 ml stoneware mug",
+        "four hundred and fifty ml capacity",
+        "reject",
+        "ml",
+      ),
+    );
+    failures.push(
+      ...gridFailures(
+        "1 liter stoneware mug",
+        "one and a half liters capacity",
+        "reject",
+        "liter",
+      ),
+    );
+    failures.push(
+      ...gridFailures("30 cm stoneware mug", "3 cm tall", "reject", "cm"),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("§5b — auxiliary negations with a prepositional tail are rejected in every tone and field", () => {
+    const failures: string[] = [];
+    // All four phrasings the round-3 windows missed at 436df10 — ordinary
+    // marketing sentences, not adversarial ones.
+    for (const claim of [
+      "don't put it in the dishwasher",
+      "shouldn't be put in the dishwasher",
+      "can't be washed in the dishwasher",
+      "won't survive a trip through the dishwasher",
+      "cannot be washed in the dishwasher",
+    ]) {
+      failures.push(
+        ...gridFailures("dishwasher safe stoneware mug", claim, "reject", "dishwasher"),
+      );
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("§5b honest controls — the negation restated, the pivot after it, and the claim after it all ship", () => {
+    const failures: string[] = [];
+    // The notes' own negation restated as a contraction.
+    failures.push(
+      ...gridFailures(
+        "not dishwasher safe stoneware mug",
+        "isn't dishwasher safe",
+        "accept",
+      ),
+    );
+    failures.push(
+      ...gridFailures(
+        "not dishwasher safe, microwave safe stoneware mug",
+        "isn't dishwasher safe, microwave safe",
+        "accept",
+      ),
+    );
+    // An affirmative claim after the affirmative word.
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug",
+        "dishwasher safe and roomy",
+        "accept",
+      ),
+    );
+    // Real words that only look like negators.
+    failures.push(
+      ...gridFailures("won an award stoneware mug", "won an award for design", "accept"),
+    );
+    // A capacity stated in the notes survives its restatement across a
+    // sentence break.
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug, holds 350 ml",
+        "dishwasher safe. Can hold 350 ml.",
+        "accept",
+      ),
+    );
+    // A pivot word ends the negation scope: the claim after "but" is asserted,
+    // not negated, and ships from the notes that state it.
+    failures.push(
+      ...gridFailures(
+        "dishwasher safe stoneware mug, keeps drinks hot",
+        "isn't just for coffee but also keeps drinks hot",
+        "accept",
+      ),
+    );
+    // Plain negators keep their phrase-local window: "not only ... but also"
+    // is emphasis, not contradiction.
+    failures.push(
+      ...gridFailures(
+        "350 ml stoneware mug",
+        "not only holds 350 ml but also pours cleanly",
+        "accept",
+      ),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("the ungrounded-capacity rule is unchanged: '350 ml' still needs notes that state it", () => {
+    // With notes "dishwasher safe" alone, the 350 ml in this copy is
+    // ungrounded and the copy is rejected; it accepts once the notes state
+    // the capacity (pinned in the honest-controls test above). Do not "fix".
+    expect(
+      gridFailures(
+        "dishwasher safe stoneware mug",
+        "dishwasher safe. Can hold 350 ml.",
+        "reject",
+        "ml",
+      ),
+    ).toEqual([]);
+  });
+
+  test("the retry loop carries the round-4 gate: a wrong count is retried, the honest twin ships, two offences end safely", async () => {
+    // Replies grounded in the notes EXCEPT for the count, so the count is the
+    // only thing under test. (The scan itself is tone-independent by
+    // construction — tone shapes the prompt, never the validation — so the
+    // four-tone coverage lives in the grids above.)
+    const notes = "set of 4 stoneware mugs";
+    const offending = replyJson({
+      title: "Set of 6 Stoneware Mugs",
+      bullets: [
+        "Set of 6 stoneware mugs",
+        "Stoneware body",
+        "Simple form",
+        "Sold individually",
+        "For coffee or tea",
+      ],
+      lead: "A set of 6 stoneware mugs for everyday use.",
+      meta: "Set of 6 stoneware mugs, sold individually.",
+    });
+    const honest = replyJson({
+      title: "Set of 4 Stoneware Mugs",
+      bullets: [
+        "Set of 4 stoneware mugs",
+        "Stoneware body",
+        "Simple form",
+        "Sold individually",
+        "For coffee or tea",
+      ],
+      lead: "A set of 4 stoneware mugs for everyday use.",
+      meta: "Set of 4 stoneware mugs, sold individually.",
+    });
+
+    const retried = await runWith([offending, honest], notes).promise;
+    expect(retried.ok).toBe(true);
+    if (retried.ok) {
+      expect(retried.attempts).toBe(2);
+      expect(retried.copy.bullets[0]).toContain("Set of 4");
+    }
+
+    const run = runWith([offending, replyJson()], notes);
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.reason).toBe("facts");
+    expect(run.calls).toHaveLength(2);
+    expect(run.saved).toHaveLength(0);
+  });
+});

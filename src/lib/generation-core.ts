@@ -160,7 +160,7 @@ export type ClaimFamily =
  * claim vocabulary, not arbitrary falsehoods.
  *
  * 2026-11-18 additions on top of word presence: unit terms are additionally
- * grounded as value+unit pairs (`extractValueUnitPairs` — "500 ml" does not
+ * grounded as value+unit pairs (`extractMeasurements` — "500 ml" does not
  * ground from notes "350 ml"), colours joined the physical list, and a term
  * the notes only mention negated ("not dishwasher safe") cannot ground an
  * affirmative copy occurrence (`negatedPositions`). Round 2 (2026-11-18)
@@ -174,12 +174,26 @@ export type ClaimFamily =
  * from affirmative notes rejects; notes "not dishwasher safe" + copy "isn't
  * dishwasher safe" ships — polarity is compared, straight ' and curly ’
  * alike), and millilitre↔litre normalisation ("0.5 l capacity" from notes
- * "350 ml" rejects; the same amount in either spelling grounds). All still
- * denylist-shaped heuristics, not fact verification: colour synonyms
- * ("golden", "scarlet") stay outside this check's reach, word numerals beyond
- * the parser's zero-to-thousand integer vocabulary ("a million", fractions
- * like "two and a half") are not read, and unit conversions outside the
- * ml↔l pair ("12 oz" from "350 ml") remain rejected as the safe side.
+ * "350 ml" rejects; the same amount in either spelling grounds). Round 4
+ * (2026-11-18, owner decision) closed the four silent wrong-claim paths the
+ * expanded audit found: dimension chains ("40 x 20 x 10 cm" from notes "30 x
+ * 20 x 10 cm" rejects — every figure, in order), bare product counts ("set
+ * of 6" from notes "set of 4" rejects), the partial colour lexicon ("forest
+ * green" from notes "sage green" rejects) and the missing kitchen units
+ * ("two and a half cups" from notes "350 ml" rejects). The same round turned
+ * refused conversions into arithmetic comparisons: every amount normalises to
+ * a canonical base (ml/g/mm) and equivalent spellings compare numerically
+ * within a tight tolerance ("1 kg" grounds "1000 grams", "12 oz" grounds
+ * "340 grams", "1/2 inch" grounds "0.5 inch", "half a liter" grounds
+ * "0.5 liter"), while invented values still reject ("350 ml" → "0.5 liter").
+ * All still denylist-shaped heuristics, not fact verification: a plausible-
+ * but-wrong claim phrased in words this vocabulary never uses (a material
+ * noun like "porcelain" when the notes say "ceramic" IS caught — porcelain is
+ * a term — but a spec word outside the lexicon, e.g. "rattan" from notes
+ * "bamboo", still passes), word numerals beyond the parser's zero-to-thousand
+ * integer vocabulary ("a million") are not read, and "quarter"/"third" word
+ * fractions are deliberately unparsed (they miscompose after a numeral; the
+ * digit-fraction and glyph forms cover them).
  */
 export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
@@ -276,6 +290,40 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "physical", words: ["cream"] },
   { family: "physical", words: ["ivory"] },
   { family: "physical", words: ["charcoal"] },
+  // Round 4 (2026-11-18): common colour modifiers. "forest green" from notes
+  // "sage green" shipped because "forest" was no term at all (audit K01 — the
+  // lexicon was partial, so any colour outside it passed). These are grounded
+  // word-by-word like every colour: a *shorter* colour the notes contain still
+  // ships ("green" from notes "sage green"), an unnamed one does not.
+  { family: "physical", words: ["forest"] },
+  { family: "physical", words: ["sage"] },
+  { family: "physical", words: ["olive"] },
+  { family: "physical", words: ["slate"] },
+  { family: "physical", words: ["dusty"] },
+  { family: "physical", words: ["muted"] },
+  { family: "physical", words: ["pastel"] },
+  { family: "physical", words: ["neon"] },
+  { family: "physical", words: ["metallic"] },
+  // Round 4 (2026-11-18): the kitchen/liquid units the vocabulary lacked.
+  // "two and a half cups" from notes "350 ml" shipped silently (audit F03) —
+  // "cup" was no term and "cups" no unit, so the phrase was never examined.
+  // The matte/glossy finishes above double as the finish modifiers of the
+  // colour vocabulary ("glossy black" from notes "matte black" rejects).
+  { family: "physical", words: ["cup"] },
+  { family: "physical", words: ["tablespoon"] },
+  { family: "physical", words: ["tbsp"] },
+  { family: "physical", words: ["teaspoon"] },
+  { family: "physical", words: ["tsp"] },
+  { family: "physical", words: ["pint"] },
+  { family: "physical", words: ["pt"] },
+  { family: "physical", words: ["quart"] },
+  { family: "physical", words: ["qt"] },
+  { family: "physical", words: ["gallon"] },
+  { family: "physical", words: ["gal"] },
+  { family: "physical", words: ["fl"] },
+  { family: "physical", words: ["fluid", "ounce"] },
+  { family: "physical", words: ["fl", "oz"] },
+  { family: "physical", words: ["g"] },
 
   // performance — absorbs, insulates, lasts, never chips, keeps drinks hot for
   // hours, withstands, machine-washable claims beyond what was stated.
@@ -367,12 +415,21 @@ function normalizeText(text: string): string {
  * a shared stem ("absorbs"/"absorbing"/"absorbent" → absorb, "balanced" →
  * balance, "sturdiness" → sturdy). Deliberately shallow — it exists so a claim
  * stated in one form is not re-rejected in another, not to do linguistics.
+ *
+ * Round 4 (2026-11-18) lowered the plural strip to three letters so the new
+ * short unit plurals fold onto their singulars ("cups" → cup, "pts" → pt,
+ * "qts" → qt, "lbs" → lb, "kgs" → kg). Three-letter output ("was" → "wa") is
+ * harmless: the result is only ever compared against claim vocabulary, and no
+ * claim word is two letters plus those shapes.
  */
 function stemsFor(token: string): string[] {
   const out = new Set<string>([token]);
   const add = (value: string) => {
-    if (value.length >= 3) out.add(value);
+    if (value.length >= 2) out.add(value);
   };
+  if (token.length >= 3) {
+    if (token.endsWith("s") && !token.endsWith("ss")) add(token.slice(0, -1));
+  }
   if (token.length >= 5) {
     if (token.endsWith("ies")) add(`${token.slice(0, -3)}y`);
     if (token.endsWith("es")) {
@@ -418,18 +475,19 @@ function tokensOverlap(a: string, b: string): boolean {
 // Value+unit grounding (2026-11-18): a stated measurement is honest only when
 // the merchant's input carries the SAME value with the SAME unit — word
 // presence alone let "500 ml" ship from notes "350 ml" because both contain
-// "ml". Unit spellings are canonicalized ("ounces" grounds "oz") so a value is
-// not rejected over spelling. A converted value ("12 oz" from "350 ml") is an
-// assertion the notes do not make and is rejected — the safe side.
-// Round 2 (2026-11-18): the pair parser reads every spelling of the same
-// invention — attached ("500ml"), hyphenated ("500-ml") and numbers written
-// as words ("five ml", "five hundred ml", "three hundred and fifty ml") — on
-// BOTH sides, so a word value grounds a digit value and an invented one in
-// any spelling is still caught.
-// Round 3 (2026-11-18): bare "l" is read as a litre and litres fold into
-// millilitres on both sides ("0.5 l" ↔ "500 ml"), closing the converted-
-// volume invention ("0.5 l capacity" from notes "350 ml") while honest
-// same-amount restatements in either spelling ship.
+// "ml". Round 2 read every spelling of the same invention (attached "500ml",
+// word numerals "five hundred ml"); round 3 folded litres into millilitres.
+// Round 4 (2026-11-18) replaces the `value:unit` string match with numeric
+// comparison over canonical bases: every pair is normalised to ml, g or mm, so
+// an honest conversion grounds ("1 kg" notes → "1000 grams" copy) and an
+// invented one still rejects ("350 ml" → "0.5 liter"). Equivalence is
+// arithmetic, never "close enough to anything" — see CONVERSION_TOLERANCE.
+// The same pass now reads fractions ("1/2 inch", "½ cup", "half a liter")
+// before comparison, the kitchen/liquid units the vocabulary lacked
+// (cup/tbsp/tsp/pint/quart/gallon/fl oz — audit F03 shipped "two and a half
+// cups" from notes "350 ml" because "cups" was invisible), the bare "g", and
+// dimension chains ("30 x 20 x 10 cm" — only the last figure used to be
+// checked) plus bare product counts ("set of 4" — never checked at all).
 // ---------------------------------------------------------------------------
 
 /** Canonical unit spellings, shared by extraction on both sides. */
@@ -438,6 +496,11 @@ export const UNIT_ALIASES: Readonly<Record<string, string>> = {
   oz: "oz",
   ounce: "oz",
   ounces: "oz",
+  "fl oz": "floz",
+  "fluid ounce": "floz",
+  "fluid ounces": "floz",
+  floz: "floz",
+  fl: "floz",
   liter: "liter",
   liters: "liter",
   litre: "liter",
@@ -449,24 +512,158 @@ export const UNIT_ALIASES: Readonly<Record<string, string>> = {
   inches: "inch",
   gram: "gram",
   grams: "gram",
+  g: "gram",
   kg: "kg",
   kgs: "kg",
   lb: "lb",
   lbs: "lb",
+  cup: "cup",
+  cups: "cup",
+  tablespoon: "tbsp",
+  tablespoons: "tbsp",
+  tbsp: "tbsp",
+  tbsps: "tbsp",
+  teaspoon: "tsp",
+  teaspoons: "tsp",
+  tsp: "tsp",
+  tsps: "tsp",
+  pint: "pint",
+  pints: "pint",
+  pt: "pint",
+  pts: "pint",
+  quart: "quart",
+  quarts: "quart",
+  qt: "quart",
+  qts: "quart",
+  gallon: "gal",
+  gallons: "gal",
+  gal: "gal",
+  gals: "gal",
 };
 
-const VALUE_UNIT_RE = new RegExp(
-  "(\\d+(?:\\.\\d+)?)[\\s-]*(ml|ounces?|oz|liters?|litres?|cm|mm|inches?|inch|grams?|kgs?|l|lbs?)\\b",
+/**
+ * Canonical bases and conversion factors (US customary for kitchen units: US
+ * legal cup 240 ml, tablespoon 15 ml, teaspoon 5 ml, liquid pint 473 ml,
+ * quart 946 ml, gallon 3785 ml; avoirdupois ounce 28.3495 g, pound 453.592 g;
+ * fluid ounce 29.5735 ml; inch 25.4 mm). Every asserted amount normalises to
+ * one base — ml, g, mm — so "1 kg" and "1000 grams" are the same fact and
+ * "350 ml" and "0.5 liter" are not. A mass amount never matches a volume:
+ * bases must be equal before amounts are compared.
+ */
+const UNIT_BASE: Readonly<
+  Record<string, { base: "ml" | "g" | "mm"; factor: number }>
+> = {
+  ml: { base: "ml", factor: 1 },
+  liter: { base: "ml", factor: 1000 },
+  floz: { base: "ml", factor: 29.5735 },
+  cup: { base: "ml", factor: 240 },
+  tbsp: { base: "ml", factor: 15 },
+  tsp: { base: "ml", factor: 5 },
+  pint: { base: "ml", factor: 473 },
+  quart: { base: "ml", factor: 946 },
+  gal: { base: "ml", factor: 3785 },
+  oz: { base: "g", factor: 28.3495 },
+  gram: { base: "g", factor: 1 },
+  kg: { base: "g", factor: 1000 },
+  lb: { base: "g", factor: 453.592 },
+  cm: { base: "mm", factor: 10 },
+  mm: { base: "mm", factor: 1 },
+  inch: { base: "mm", factor: 25.4 },
+};
+
+/**
+ * Relative tolerance for equivalent measurements, chosen BETWEEN the two cases
+ * the audit fixes: "12 oz" = 340.19 g, so the honest rounded "340 grams" is
+ * 0.057% off and must pass, while "350 ml" vs "350.5 ml" is 0.143% off and
+ * must still reject — 0.1% (0.001) sits between them, also rejecting "2 lb"
+ * (907.18 g) against a stated "900 grams" (0.79% off). Any looser and a
+ * decimal-point slip ships; any tighter and every real-world rounded
+ * conversion costs the merchant a retry. Denominator is the larger amount, so
+ * the comparison is symmetric.
+ */
+const CONVERSION_TOLERANCE = 0.001;
+
+function amountsEquivalent(a: number, b: number): boolean {
+  const scale = Math.max(Math.abs(a), Math.abs(b));
+  if (scale === 0) return true;
+  return Math.abs(a - b) / scale <= CONVERSION_TOLERANCE;
+}
+
+export type Measurement = { amount: number; base: "ml" | "g" | "mm" };
+
+/** A dimension chain: every figure, in order, normalised to the chain's base. */
+export type MeasurementChain = Measurement[];
+
+/** An ordered measurement fact — a pair or one chain figure, with its position. */
+export type MeasurementFact = Measurement & { at: number };
+
+export type Measurements = {
+  /** Every asserted amount (pairs and chain figures), normalised. */
+  pairs: Measurement[];
+  /** Dimension chains, figures in order — grounded only in order. */
+  chains: MeasurementChain[];
+  /** Bare product counts ("set of 4", "6-pack", "four-piece") — integers. */
+  counts: number[];
+  /** Pairs and chain figures in text order — the grounding timeline for chains. */
+  facts: MeasurementFact[];
+};
+
+/** Unit spellings the pair/chain parsers read. Longest forms first so "fl oz"
+ * is never read as "fl" + leftover and "350 grams" never as "350 g" + "rams". */
+const UNIT_SPELLINGS =
+  "fl\\s*oz|fluid\\s*ounces?|liters?|litres?|ounces?|ml|cm|mm|inches?|grams?|kgs?|lbs?|cups?|tablespoons?|tbsps?|teaspoons?|tsps?|pints?|pts?|quarts?|qts?|gallons?|gals?|oz|floz|fl|l|g";
+
+/**
+ * One pass, three ways to write a value: a digit fraction ("1/2"), a vulgar
+ * glyph ("½"), or a plain number ("0.5") — each followed by a unit. Fractions
+ * are matched FIRST so "1/2 inch" is 0.5 inch, never a phantom "2 inch".
+ */
+const MEASUREMENT_RE = new RegExp(
+  "(?:(\\d+)\\s*/\\s*(\\d+)|([\u00bc\u00bd\u00be\u2153\u2154\u215b\u215c\u215d\u215e])|(\\d+(?:\\.\\d+)?))[\\s-]*(" +
+    UNIT_SPELLINGS +
+    ")\\b",
   "g",
 );
 
-export type ValueUnitPair = { value: number; unit: string };
+const VULGAR_FRACTIONS: Readonly<Record<string, number>> = {
+  "\u00bc": 0.25,
+  "\u00bd": 0.5,
+  "\u00be": 0.75,
+  "\u2153": 1 / 3,
+  "\u2154": 2 / 3,
+  "\u215b": 0.125,
+  "\u215c": 0.375,
+  "\u215d": 0.625,
+  "\u215e": 0.875,
+};
+
+/**
+ * Dimension chains: two or more figures joined by x / × / by / *, ending in
+ * ONE length unit ("30 x 20 x 10 cm"). Length units only — a volume chain
+ * ("2 x 350 ml") is a multipack, not a dimension, and stays outside this
+ * parser so the plain pair pass keeps reading it exactly as before.
+ */
+const CHAIN_RE = new RegExp(
+  "\\d+(?:\\.\\d+)?(?:\\s*(?:\u00d7|x|by|\\*)\\s*\\d+(?:\\.\\d+)?)+[\\s-]*(cm|mm|inches?|inch)\\b",
+  "g",
+);
+
+function canonicalPair(value: number, spelling: string): Measurement | null {
+  if (!Number.isFinite(value)) return null;
+  const alias = UNIT_ALIASES[spelling.replace(/\s+/g, " ")];
+  const entry = alias ? UNIT_BASE[alias] : undefined;
+  if (!entry) return null;
+  return { amount: value * entry.factor, base: entry.base };
+}
 
 /**
  * Number words the word-numeral parser composes into a value: zero through
- * nineteen, the tens, "hundred" and "thousand". Deliberately small —
- * fractions ("half") and scales beyond a thousand ("a million") stay outside
- * this check's reach (documented limitation).
+ * nineteen, the tens, "hundred" and "thousand", plus "half" (0.5) so "two and
+ * a half cups" and "half a liter" parse into the same value their digit
+ * spelling would. Deliberately small — "quarter"/"third" are excluded (they
+ * miscompose after a numeral: "three quarter inch" is 0.75, not 3.25 — the
+ * glyph and digit-fraction forms cover them) and scales beyond a thousand
+ * ("a million") stay outside this check's reach (documented limitation).
  */
 const WORD_NUMBERS: Readonly<Record<string, number>> = {
   zero: 0,
@@ -499,23 +696,25 @@ const WORD_NUMBERS: Readonly<Record<string, number>> = {
   ninety: 90,
   hundred: 100,
   thousand: 1000,
+  half: 0.5,
 };
 
 /**
- * Compose a run of number words into an integer: "three hundred and fifty" →
+ * Compose a run of number words into a number: "three hundred and fifty" →
  * 350, "five hundred" → 500, "twenty-five" → 25 (runs are split on hyphens
- * before this sees them). Scales multiply what precedes them ("hundred") or
- * fold it into the total ("thousand"); a bare scale word counts as one ("a
- * hundred ml"). Words outside `WORD_NUMBERS` end the run before this is
- * called, so "two and a half liter" simply produces no pair and stays on word
- * grounding.
+ * before this sees them), "two and a half" → 2.5, "half" → 0.5. Scales
+ * multiply what precedes them ("hundred") or fold it into the total
+ * ("thousand"); a bare scale word counts as one ("a hundred ml"). "and" joins
+ * a run and adds nothing; a lone "a"/"an" before "half" is dropped ("two and
+ * a half" composes 2.5, not 2 + nothing). Words outside `WORD_NUMBERS` end
+ * the run before this is called.
  */
 function parseWordNumber(words: readonly string[]): number {
   let total = 0;
   let current = 0;
   for (const word of words) {
     const value = WORD_NUMBERS[word];
-    if (value === undefined) continue; // "and" joins a run, it adds nothing
+    if (value === undefined) continue; // "and"/"a"/"an" join a run, add nothing
     if (value === 100) {
       current = (current || 1) * 100;
     } else if (value === 1000) {
@@ -528,55 +727,195 @@ function parseWordNumber(words: readonly string[]): number {
   return total + current;
 }
 
-/** Every "number unit" pair in the text, however it is written: "350 ml",
- * "12-ounce", "500ml", "five hundred ml", "three hundred and fifty ml". */
-export function extractValueUnitPairs(text: string): ValueUnitPair[] {
+const FRACTION_WORDS = new Set(["half"]);
+
+/** Number-word runs also admit a lone article directly before a fraction word
+ * ("two and A HALF cups"), which parseWordNumber then drops. */
+function runAdmits(token: string, next: string | undefined): boolean {
+  return (
+    WORD_NUMBERS[token] !== undefined ||
+    token === "and" ||
+    ((token === "a" || token === "an") &&
+      next !== undefined &&
+      FRACTION_WORDS.has(next))
+  );
+}
+
+/**
+ * Every measurement the text asserts, however it is written — the grounding
+ * and assertion pass for value+unit pairs, dimension chains and product
+ * counts alike, run identically on the merchant's input and the copy.
+ *
+ * Order of passes matters: dimension chains are read FIRST and their spans
+ * blanked, so the plain pair pass never re-reads a chain's last figure as a
+ * standalone pair and the chain's figures stay attributable to the chain
+ * (in-order grounding). Chain figures still enter `pairs` — every figure of a
+ * chain is its own value+unit assertion, so a wrong figure rejects even before
+ * the in-order check runs. A volume "chain" ("2 x 350 ml") is not a dimension
+ * chain: the plain pass reads its "350 ml" exactly as it always did.
+ */
+export function extractMeasurements(text: string): Measurements {
   const prepared = text
     .toLowerCase()
     .replace(/[\u2010-\u2015]/g, "-")
     .replace(/,/g, "");
-  const pairs: ValueUnitPair[] = [];
-  // Volume normalisation (2026-11-18 round 3): "0.5 l" IS "500 ml", so litres
-  // fold into millilitres on BOTH sides — copy "0.5 l capacity" from notes
-  // "350 ml" is an invented value (was PASS, the defect) and rejects, while
-  // the same amount in either spelling grounds. Cross-measurement conversions
-  // ("12 oz" from "350 ml") are still rejected as the safe side.
-  const push = (value: number, unit: string) => {
-    if (Number.isFinite(value) && unit) {
-      pairs.push(unit === "liter" ? { value: value * 1000, unit: "ml" } : { value, unit });
-    }
-  };
-  for (const match of prepared.matchAll(VALUE_UNIT_RE)) {
-    push(Number(match[1]!), UNIT_ALIASES[match[2]!]);
+  const pairs: Measurement[] = [];
+  const chains: MeasurementChain[] = [];
+  const facts: MeasurementFact[] = [];
+  const counts: number[] = [];
+
+  const chainMatches = [...prepared.matchAll(CHAIN_RE)];
+  for (const match of chainMatches) {
+    const entry = UNIT_BASE[UNIT_ALIASES[match[1]!] ?? ""];
+    if (!entry) continue;
+    const figures = (match[0].match(/\d+(?:\.\d+)?/g) ?? []).map(Number);
+    if (figures.length < 2) continue;
+    const chain = figures.map((figure) => ({
+      amount: figure * entry.factor,
+      base: entry.base,
+    }));
+    chains.push(chain);
+    chain.forEach((measurement, position) => {
+      pairs.push(measurement);
+      // Position nudges keep the figures ordered within the chain while the
+      // chain itself stays ordered against the plain pairs around it.
+      facts.push({ at: match.index! + position * 0.01, ...measurement });
+    });
   }
-  // Word numerals (2026-11-18 round 2): "five ml" is a measurement too — a
-  // digit-only parser let an invented value written in words pass. A maximal
-  // run of number words (tolerating "and", hyphens already spaced) followed
-  // by a unit word yields the same pair its digit spelling would. Runs are
-  // composed on both sides, so "three hundred and fifty ml" grounds from
-  // notes "350 ml" and "five hundred ml" from notes "350 ml" does not.
-  const wordTokens = prepared
-    .replace(/-/g, " ")
-    .split(/\s+/)
-    .filter(Boolean);
+  const stripped = chainMatches.reduceRight(
+    (acc, match) =>
+      acc.slice(0, match.index!) + " " + acc.slice(match.index! + match[0].length),
+    prepared,
+  );
+
+  // Plain pairs: digit values, digit fractions ("1/2 inch" — 0.5, never a
+  // phantom "2 inch") and vulgar glyphs ("½ cup"), each with its unit.
+  for (const match of stripped.matchAll(MEASUREMENT_RE)) {
+    const [, num, den, vulgar, plain, unit] = match;
+    let value: number;
+    if (num !== undefined && den !== undefined) {
+      const denominator = Number(den);
+      value = denominator === 0 ? NaN : Number(num) / denominator;
+    } else if (vulgar !== undefined) {
+      value = VULGAR_FRACTIONS[vulgar] ?? NaN;
+    } else {
+      value = Number(plain);
+    }
+    const pair = canonicalPair(value, unit!);
+    if (!pair) continue;
+    pairs.push(pair);
+    facts.push({ at: match.index!, ...pair });
+  }
+
+  // Word numerals (round 2): "five ml", "three hundred and fifty ml", and —
+  // round 4 — "half a liter", "two and a half cups". A maximal run of number
+  // words (tolerating "and", a lone article before "half", hyphens already
+  // split) followed by a unit word — possibly across an article ("half A
+  // liter") — yields the same pair its digit spelling would. Trailing
+  // punctuation is stripped from each token ("set of 6." keeps its full stop,
+  // "five ml." its unit): a count or unit glued to sentence punctuation is
+  // the same assertion.
+  const wordTokens: { token: string; at: number }[] = [];
+  for (const match of stripped.matchAll(/[^\s-]+/g)) {
+    const token = match[0].replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "");
+    if (token) wordTokens.push({ token, at: match.index! });
+  }
   for (let index = 0; index < wordTokens.length; index++) {
-    if (WORD_NUMBERS[wordTokens[index]!] === undefined) continue;
+    if (WORD_NUMBERS[wordTokens[index]!.token] === undefined) continue;
     let end = index;
     while (
       end < wordTokens.length &&
-      (WORD_NUMBERS[wordTokens[end]!] !== undefined ||
-        wordTokens[end] === "and")
+      runAdmits(
+        wordTokens[end]!.token,
+        wordTokens[end + 1]?.token,
+      )
     ) {
       end++;
     }
-    while (end > index && wordTokens[end - 1] === "and") end--;
-    const value = parseWordNumber(wordTokens.slice(index, end));
-    const unit =
-      end < wordTokens.length ? UNIT_ALIASES[wordTokens[end]!] : undefined;
-    if (unit) push(value, unit);
+    while (end > index && WORD_NUMBERS[wordTokens[end - 1]!.token] === undefined) {
+      end--;
+    }
+    const value = parseWordNumber(wordTokens.slice(index, end).map((w) => w.token));
+    let unitIndex = end;
+    if (
+      wordTokens[unitIndex] &&
+      (wordTokens[unitIndex]!.token === "a" || wordTokens[unitIndex]!.token === "an")
+    ) {
+      unitIndex++; // "half a liter" — the article sits between run and unit
+    }
+    const alias = wordTokens[unitIndex]
+      ? UNIT_ALIASES[wordTokens[unitIndex]!.token]
+      : undefined;
+    if (alias) {
+      const pair = canonicalPair(value, alias);
+      if (pair) {
+        pairs.push(pair);
+        facts.push({ at: wordTokens[index]!.at, ...pair });
+      }
+    }
     index = end - 1;
   }
-  return pairs;
+
+  // Bare product counts (round 4): "set of 4", "pack of 6", "6-pack",
+  // "four-piece set", "6 pcs". Digits or word numerals; no unit involved.
+  const COUNT_CONTAINERS = new Set(["set", "sets", "pack", "packs"]);
+  const COUNT_SUFFIXES = new Set(["pack", "packs", "piece", "pieces", "pcs"]);
+  const tokens = wordTokens.map((w) => w.token);
+  const readCountAt = (start: number): { value: number; end: number } | null => {
+    const token = tokens[start];
+    if (token === undefined) return null;
+    if (/^\d+$/.test(token)) return { value: Number(token), end: start + 1 };
+    if (WORD_NUMBERS[token] === undefined) return null;
+    let end = start;
+    while (end < tokens.length && runAdmits(tokens[end]!, tokens[end + 1])) end++;
+    while (end > start && WORD_NUMBERS[tokens[end - 1]!] === undefined) end--;
+    return { value: parseWordNumber(tokens.slice(start, end)), end };
+  };
+  for (let index = 0; index < tokens.length; index++) {
+    if (COUNT_CONTAINERS.has(tokens[index]!) && tokens[index + 1] === "of") {
+      const read = readCountAt(index + 2);
+      if (read) counts.push(read.value);
+    } else {
+      const read = readCountAt(index);
+      if (read && COUNT_SUFFIXES.has(tokens[read.end] ?? "")) {
+        counts.push(read.value);
+      }
+    }
+  }
+
+  facts.sort((a, b) => a.at - b.at);
+  return { pairs, chains, counts, facts };
+}
+
+/**
+ * Is a copy chain grounded in the notes' measurement facts? Every figure must
+ * match, IN ORDER, some fact of the same base (greedy scan) — notes "30 x 20
+ * x 10 cm" grounds "20 x 10 cm" (an honest contiguous restatement) but not
+ * "20 x 30 x 10 cm" (swapped) nor "40 x 20 x 10 cm" (an invented figure).
+ * Amounts compare with the conversion tolerance, so "300 x 200 x 100 mm"
+ * grounds from notes "30 x 20 x 10 cm".
+ */
+function chainGrounded(
+  chain: MeasurementChain,
+  facts: readonly MeasurementFact[],
+): boolean {
+  let cursor = 0;
+  for (const figure of chain) {
+    let found = false;
+    for (let index = cursor; index < facts.length; index++) {
+      const fact = facts[index]!;
+      if (
+        fact.base === figure.base &&
+        amountsEquivalent(fact.amount, figure.amount)
+      ) {
+        cursor = index + 1;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -593,6 +932,20 @@ export function extractValueUnitPairs(text: string): ValueUnitPair[] {
 // notes "not dishwasher safe", copy "isn't dishwasher safe" — ships (was
 // REJECTED). Polarity is compared on both sides, never keyword-matched, and
 // straight ' and curly ’ normalize to the same tokens.
+// Round 4 closes the round-3 residual (verified at 436df10): the fixed
+// contraction window reached only 4 tokens, so every natural phrasing with a
+// longer prepositional tail shipped — "don't put it in the dishwasher",
+// "shouldn't be put in the dishwasher", "can't be washed in the dishwasher",
+// "won't survive a trip through the dishwasher". Auxiliary negations now run
+// to the CLAUSE BOUNDARY (the same . ! ? ; : , boundaries round 2 already
+// uses, plus an em/en dash — marketing punctuation, not a word joiner) under
+// a 10-token safety cap, and pivot words end the scope early ("isn't just
+// for coffee but also keeps drinks hot" keeps "keeps drinks hot" outside the
+// negation). Plain "not/no/never/without" keep their short 3-token window:
+// their negations are phrase-local ("not dishwasher safe"), and a clause-wide
+// plain window would swallow honest copy like "not only holds 350 ml but
+// also pours cleanly". "cannot" widens with the auxiliaries ("cannot be
+// washed in the dishwasher").
 // ---------------------------------------------------------------------------
 
 /** The negation forms the notes use: "not X", "no X", "non-X", "without X",
@@ -605,7 +958,7 @@ const NEGATOR_TOKENS = new Set(["not", "no", "non", "without", "never"]);
  * "isn't dishwasher safe" into the two-token negation "isn t", so the negator
  * is the PAIR <fragment> + "t", never a bare fragment. "can hold", "won an
  * award" and "a haven for mornings" contain real words that only negate in
- * the pair form; "cannot" is one token and is handled like a plain negator.
+ * the pair form; "cannot" is one token and is handled like an auxiliary.
  */
 const CONTRACTION_NEGATOR_FRAGMENTS = new Set([
   "isn",
@@ -626,12 +979,42 @@ const CONTRACTION_NEGATOR_FRAGMENTS = new Set([
 ]);
 
 /**
- * Token indexes a negation reaches: the 1–3 tokens after a negator ("not
- * dishwasher safe"), one further for "cannot" and for contractions — their
- * negation occupies two tokens ("isn t") and must still reach the noun in
- * "can't go in the dishwasher" — plus the token before "free" ("bpa free")
- * and up to two after it ("free of bpa"). Deliberately shallow — it marks a
- * window, not a parse.
+ * Clause boundaries (round 2) — periods, exclamation/question marks,
+ * semicolons, colons, commas and newlines — plus em and en dashes, which
+ * marketing copy uses as clause breaks. The ASCII hyphen is deliberately NOT
+ * a boundary: "BPA-free" is one negated phrase, not two clauses.
+ */
+const CLAUSE_BOUNDARY = /[.!?;:\n,\u2010-\u2015]+/;
+
+/**
+ * Pivot words that end a negation's scope inside a clause: "isn't just for
+ * coffee but also keeps drinks hot" asserts the heat-keeping, it does not
+ * negate it. "and"/"or" are deliberately absent — "won't chip or crack" and
+ * "no chips and no cracks" negate across them.
+ */
+const SCOPE_BREAKS = new Set([
+  "but",
+  "however",
+  "although",
+  "though",
+  "yet",
+  "unless",
+  "except",
+  "besides",
+]);
+
+/** Safety cap for the clause-wide auxiliary windows (round 4): a pathological
+ * run-on sentence cannot swallow a whole paragraph. */
+const NEGATION_WINDOW = 10;
+
+/**
+ * Token indexes a negation reaches. Plain negators mark the 3 tokens after
+ * the negator ("not dishwasher safe") — phrase-local, unchanged since round
+ * 2. Auxiliary negations ("cannot", contraction pairs) run clause-wide: from
+ * the first token after the negation ("isn t" occupies two, so from
+ * fragment+2) up to 10 tokens, stopping at a pivot word. The "free" form
+ * keeps its tiny window (the token before "free", two after). Deliberately
+ * shallow — it marks a window, not a parse.
  * Windows do not cross clause boundaries (2026-11-18 round 2, found by the
  * honest-copy controls): "Not dishwasher safe. Stoneware mug." must not mark
  * "stoneware", and notes "BPA-free glaze, eco-friendly studio packaging" must
@@ -643,30 +1026,35 @@ const CONTRACTION_NEGATOR_FRAGMENTS = new Set([
 function negatedPositions(rawText: string): Set<number> {
   const negated = new Set<number>();
   let offset = 0;
-  for (const piece of rawText.split(/[.!?;:\n,]+/)) {
+  for (const piece of rawText.split(CLAUSE_BOUNDARY)) {
     const tokens = normalizeText(piece).split(" ").filter(Boolean);
     const mark = (index: number) => {
       if (index >= 0 && index < tokens.length) negated.add(offset + index);
     };
+    // Marks `count` tokens from `from`, stopping before a pivot word — the
+    // pivot itself is never marked.
+    const markWindow = (from: number, count: number) => {
+      for (let index = from; index < tokens.length && index < from + count; index++) {
+        if (SCOPE_BREAKS.has(tokens[index]!)) break;
+        mark(index);
+      }
+    };
     for (let index = 0; index < tokens.length; index++) {
       const token = tokens[index]!;
       if (NEGATOR_TOKENS.has(token)) {
-        for (let reach = 1; reach <= 3; reach++) mark(index + reach);
+        markWindow(index + 1, 3);
       } else if (token === "cannot") {
-        // "cannot go in the dishwasher" puts the contradicted noun one token
-        // past the plain-negator reach, so this window runs one further —
-        // still shallow, still clause-bounded.
-        for (let reach = 1; reach <= 4; reach++) mark(index + reach);
+        markWindow(index + 1, NEGATION_WINDOW);
       } else if (
         CONTRACTION_NEGATOR_FRAGMENTS.has(token) &&
         tokens[index + 1] === "t"
       ) {
         // "isn't dishwasher safe" normalizes to "isn t dishwasher safe": the
-        // negation occupies two tokens, so the window starts one later and
-        // reaches four — far enough to keep the noun in "can't go in the
-        // dishwasher" inside it. Clause-bounded like every window, so an
-        // honest claim in the next clause is never swallowed.
-        for (let reach = 2; reach <= 5; reach++) mark(index + reach);
+        // negation occupies two tokens, so the window starts at fragment+2
+        // and runs clause-wide under the cap — far enough for "won't survive
+        // a trip through the dishwasher", still clause-bounded so an honest
+        // claim in the next clause is never swallowed.
+        markWindow(index + 2, NEGATION_WINDOW);
       } else if (token === "free") {
         mark(index - 1);
         mark(index + 1);
@@ -740,14 +1128,22 @@ export type ClaimScanArgs = {
  * hot"). Grounding is word-by-word: every word of a multi-word claim must be
  * grounded in the notes.
  *
- * Two 2026-11-18 refinements on top of word grounding: a measurement term
- * ("ml") whose copy occurrence asserts a number+unit ("500 ml", attached
- * "500ml", word-numeral "five hundred ml") is grounded only when the
- * merchant's input states the same value with the same unit; and negation is
- * bidirectional — a term the notes only ever mention negated cannot ground an
- * affirmative copy occurrence, and a term the notes state affirmatively
- * cannot ground a copy occurrence that sits wholly inside a negation window.
- * Both remain denylist-shaped heuristics, not fact verification.
+ * Refinements on top of word grounding (all 2026-11-18, round 4 state):
+ * - a measurement term ("ml") whose copy occurrence asserts a number+unit
+ *   ("500 ml", attached "500ml", word-numeral "five hundred ml", fraction
+ *   "1/2 inch" / "½" / "half a liter") is grounded only when the merchant's
+ *   input states the same AMOUNT in the same canonical base — an honest
+ *   conversion grounds ("1 kg" → "1000 grams"), an invented one rejects
+ *   ("350 ml" → "0.5 liter");
+ * - every figure of a dimension chain ("30 x 20 x 10 cm") must ground, in
+ *   order — the last-figure-only check let "40 x 20 x 10 cm" ship;
+ * - a bare product count ("set of 4", "6-pack", "four-piece set") must match
+ *   a count the notes state — bare counts used to ship unexamined;
+ * - negation is bidirectional — a term the notes only ever mention negated
+ *   cannot ground an affirmative copy occurrence, and a term the notes state
+ *   affirmatively cannot ground a copy occurrence that sits wholly inside a
+ *   negation window.
+ * All remain denylist-shaped heuristics, not fact verification.
  */
 export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
   const groundingSource = [
@@ -760,13 +1156,16 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
   const grounded = (word: string): boolean =>
     groundingTokens.some((token) => tokensOverlap(token, word));
 
-  // Every number+unit the merchant's input states, canonicalized: "350 ml"
-  // grounds copy "350 ml" but not copy "500 ml" or a converted "12 oz".
-  const groundingPairs = new Set(
-    extractValueUnitPairs(groundingSource).map(
-      (pair) => `${String(pair.value)}:${pair.unit}`,
-    ),
-  );
+  // Every measurement the merchant's input states, normalised to a canonical
+  // base: "350 ml" grounds copy "350 ml" and copy "0.35 l", but not copy
+  // "500 ml", a converted "12 oz", or an invented "set of 6".
+  const notesMeasurements = extractMeasurements(groundingSource);
+  const notesAmounts = new Map<string, number[]>();
+  for (const pair of notesMeasurements.pairs) {
+    const list = notesAmounts.get(pair.base) ?? [];
+    list.push(pair.amount);
+    notesAmounts.set(pair.base, list);
+  }
 
   const copyText = [
     copy.title,
@@ -775,7 +1174,7 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
     copy.metaDescription,
   ].join("\n");
   const copyTokens = normalizeText(copyText).split(" ").filter(Boolean);
-  const copyPairs = extractValueUnitPairs(copyText);
+  const copyMeasurements = extractMeasurements(copyText);
   const copyNegated = negatedPositions(copyText);
   const groundingNegated = negatedPositions(groundingSource);
 
@@ -821,25 +1220,43 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
     let isGrounded = term.words.every(grounded);
 
     // Value grounding for measurement terms: when the copy asserts numbers
-    // with the term's unit, each asserted pair must appear in the merchant's
-    // input — the pair match subsumes word grounding (a matched pair came
-    // from that input, whatever its spelling). A unit word without a number
-    // ("measured in ml") makes no numeric assertion and stays on word
+    // with the term's unit, each asserted amount must equal one the merchant's
+    // input states IN THE SAME BASE — numeric comparison with a tight relative
+    // tolerance, so an honest conversion ("1 kg" → "1000 grams") grounds and
+    // an invented or slipped value ("350 ml" → "0.5 liter" or "350.5 ml")
+    // still rejects. The pair match subsumes word grounding (a matched pair
+    // came from that input, whatever its spelling). A unit word without a
+    // number ("measured in ml") makes no numeric assertion and stays on word
     // grounding.
-    const termUnits = new Set(
-      term.words
-        .map((word) => UNIT_ALIASES[word])
-        .filter((unit): unit is string => unit !== undefined)
-        // Volume folds to ml (2026-11-18 round 3), so the "liter"/"litre"
-        // terms match the same canonical pairs the copy and notes carry.
-        .map((unit) => (unit === "liter" ? "ml" : unit)),
-    );
-    if (termUnits.size > 0) {
-      const asserted = copyPairs.filter((pair) => termUnits.has(pair.unit));
+    const termBases = new Set<string>();
+    for (const word of term.words) {
+      const entry = UNIT_BASE[UNIT_ALIASES[word] ?? ""];
+      if (!entry) continue;
+      termBases.add(entry.base);
+      // "Ounce" is ambiguous between avoirdupois ounces (g) and fluid ounces
+      // (ml): a term spelled either way may ground a fluid-ounce amount
+      // restated in ml, provided the amounts match — "12 fl oz" notes ground
+      // "12 fluid ounces" copy. Bases still differ for a real mix-up
+      // ("12 oz" mass from "12 fl oz" volume never matches).
+      if (UNIT_ALIASES[word] === "oz") termBases.add("ml");
+    }
+    if (termBases.size > 0) {
+      const asserted = copyMeasurements.pairs.filter((pair) =>
+        termBases.has(pair.base),
+      );
       if (asserted.length > 0) {
         isGrounded = asserted.every((pair) =>
-          groundingPairs.has(`${String(pair.value)}:${pair.unit}`),
+          (notesAmounts.get(pair.base) ?? []).some((amount) =>
+            amountsEquivalent(amount, pair.amount),
+          ),
         );
+        // Dimension chains (round 4): length figures must also ground IN
+        // ORDER — "30 x 20 x 10 cm" notes do not ground "20 x 30 x 10 cm".
+        if (isGrounded && termBases.has("mm") && copyMeasurements.chains.length > 0) {
+          isGrounded = copyMeasurements.chains.every((chain) =>
+            chainGrounded(chain, notesMeasurements.facts),
+          );
+        }
       }
     }
 
@@ -877,6 +1294,22 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
       term: term.words.join(" "),
       grounded: isGrounded,
     });
+  }
+
+  // Bare product counts (round 4): "set of 6" from notes "set of 4" shipped
+  // because a count carries no unit word, so no term ever fired. Every count
+  // the copy states must equal one the notes state — exactly, counts are
+  // integers. Counts in the product name or category ground too: they are
+  // merchant input. A copy count the notes never state is a synthetic hit —
+  // the count is a claim with no vocabulary of its own.
+  for (const count of copyMeasurements.counts) {
+    if (!notesMeasurements.counts.includes(count)) {
+      const key = `count:${String(count)}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        hits.push({ family: "physical", term: "count", grounded: false });
+      }
+    }
   }
   return hits;
 }
