@@ -1296,6 +1296,19 @@ function occursOnlyNegated(
 // like "better than ever" is no longer outside this check's reach, and an
 // invented word sitting third-or-later in a long object slips past the
 // two-content-word window.
+//
+// Round 7 closes the frame's other half: a grounded object does not make
+// the comparison TRUE — the notes must also ASSERT it. "Keeps drinks warm
+// longer than stainless steel mugs" shipped from notes that merely mention
+// a "stainless steel base" (round-7 probe J01–J05): the object's words
+// grounded, the comparison never made. A frame now passes only when the
+// merchant's input carries its kind's comparator (COMPARATOR_VOCABULARY)
+// in the object's own neighbourhood — the same clause, or a short token
+// window (COMPARATOR_WINDOW). Not anywhere in the notes: a stray "longer"
+// in a distant clause licenses nothing. Vocabulary plus one window rule,
+// not keyed sentences — round 5's lesson. The safe-direction cost stands:
+// honest copy whose comparison the notes only imply, not state, now
+// rejects — a retry, never a wrong claim.
 // ---------------------------------------------------------------------------
 
 /** Function words that carry no claim inside a frame's object. */
@@ -1351,22 +1364,206 @@ const FRAME_STOP_WORDS = new Set([
 export type FrameHit = { kind: "comparative" | "positioning"; object: string };
 
 /**
- * The comparative/positioning frames whose object the notes do not ground.
- * The object is the SHORT phrase a frame compares or positions against: the
- * next TWO content words (function words skipped), stopping at a pivot word —
- * not the rest of the clause, which would swallow the next sentence whenever
- * punctuation is missing ("… longer than thinner materials This listing
- * describes…"). Two content words cover the audited shapes ("thinner
- * materials", "home and office"); an invented third word past two grounded
- * ones is a known safe-direction gap, like the lexicon itself. An object with
- * no content words makes no claim ("better than that") and is skipped.
+ * The comparative/positioning frames the merchant's input does not support.
+ * Two gates, both required:
+ *
+ * 1. The object must GROUND (round 6). The object is the SHORT phrase a
+ *    frame compares or positions against: the next TWO content words
+ *    (function words skipped), stopping at a pivot word — not the rest of
+ *    the clause, which would swallow the next sentence whenever punctuation
+ *    is missing ("… longer than thinner materials This listing
+ *    describes…"). Two content words cover the audited shapes ("thinner
+ *    materials", "home and office"); an invented third word past two
+ *    grounded ones is a known safe-direction gap, like the lexicon itself.
+ *    An object with no content words makes no claim ("better than that")
+ *    and is skipped.
+ * 2. The notes must ASSERT the comparison near the object's words (round
+ *    7). A grounded object alone still shipped "keeps drinks warm longer
+ *    than stainless steel mugs" from notes that only mention a "stainless
+ *    steel base" — object grounded, comparison never made. A frame passes
+ *    only when the merchant's input carries its kind's comparator
+ *    (COMPARATOR_VOCABULARY) in the object's own neighbourhood: the same
+ *    clause, or within COMPARATOR_WINDOW tokens of where the object's
+ *    words occur together — not anywhere in the notes, where a stray
+ *    "longer" would license any comparison. The neighbourhood reads a real
+ *    co-occurrence of the object's words (in order, function words between
+ *    them allowed, "home and office"), not each word somewhere on its own.
+ *
+ * Deliberately NOT a blanket ban on the frame words or on warm/solid/
+ * sturdy: those stay claim words under the usual vocabulary, and an
+ * explicitly supported frame (E01 — the notes state the whole comparison)
+ * passes untouched. Comparative marker shape: the word before "than" ends
+ * in "er" (longer, warmer, better); "more/less than" are quantity
+ * phrasing, not quality comparatives, and stay outside. Known
+ * safe-direction costs (a retry, never a wrong claim): a frame the notes
+ * only imply also rejects, an ungrounded object after "other than"/"rather
+ * than" also rejects, puffery like "better than ever" is no longer outside
+ * this check's reach, and an invented word sitting third-or-later in a
+ * long object slips past the two-content-word window.
  */
-function ungroundedFrames(
-  copyText: string,
-  groundingTokens: readonly string[],
-): FrameHit[] {
-  const groundedToken = (token: string): boolean =>
-    groundingTokens.some((ground) => groundingOverlap(ground, token));
+
+/** Max tokens allowed between the words of a multi-word comparator. */
+const COMPARATOR_GAP = 2;
+
+/**
+ * How far (tokens) from the object's occurrence a comparator still counts
+ * as the same neighbourhood, beyond the shared clause. The honest frames
+ * sit right next to their object ("longer than thinner materials"); a
+ * wider window starts licensing distant comparatives the notes never tied
+ * to the object.
+ */
+const COMPARATOR_WINDOW = 5;
+
+/**
+ * Comparator vocabulary (round 7): the words that ASSERT a comparison or a
+ * positioning, the way notes are written. Comparative frames need a
+ * comparative token near the object ("longer", "faster", "better",
+ * "lasting", "warmer", "cooler", "quicker", or "more/less … than");
+ * positioning frames need a positioning token ("ideal", "perfect",
+ * "suits", "suitable for", "designed for"). The kinds stay separate — a
+ * note that positions the product does not assert a superiority
+ * comparison, and vice versa. Multi-word comparators need their second
+ * word within COMPARATOR_GAP tokens ("more heat retention than",
+ * "designed specifically for"); both words of a matched phrase anchor, so
+ * an object sitting on either side of the phrase is still inside its
+ * neighbourhood.
+ */
+const COMPARATOR_VOCABULARY: Record<
+  FrameHit["kind"],
+  ReadonlyArray<readonly string[]>
+> = {
+  comparative: [
+    ["longer"],
+    ["faster"],
+    ["better"],
+    ["lasting"],
+    ["warmer"],
+    ["cooler"],
+    ["quicker"],
+    ["more", "than"],
+    ["less", "than"],
+  ],
+  positioning: [
+    ["ideal"],
+    ["perfect"],
+    ["suits"],
+    ["suitable", "for"],
+    ["designed", "for"],
+  ],
+};
+
+/**
+ * The merchant's input as one flat token stream, each token's clause, and
+ * the flat indexes where each frame kind's comparator is asserted. The RAW
+ * input splits on CLAUSE_BOUNDARY (normalizeText strips commas, so the
+ * clause shape must be read first) and each piece tokenizes with the same
+ * normalizeText — the concatenated tokens equal the whole-text tokens, the
+ * same alignment `negatedPositions` relies on.
+ */
+function comparatorIndex(groundingSource: string): {
+  flat: string[];
+  clauseOf: number[];
+  anchors: Record<FrameHit["kind"], number[]>;
+} {
+  const flat: string[] = [];
+  const clauseOf: number[] = [];
+  groundingSource.split(CLAUSE_BOUNDARY).forEach((piece, clause) => {
+    for (const token of normalizeText(piece).split(" ").filter(Boolean)) {
+      flat.push(token);
+      clauseOf.push(clause);
+    }
+  });
+  const anchors: Record<FrameHit["kind"], number[]> = {
+    comparative: [],
+    positioning: [],
+  };
+  for (const kind of ["comparative", "positioning"] as const) {
+    for (const phrase of COMPARATOR_VOCABULARY[kind]) {
+      for (let start = 0; start < flat.length; start++) {
+        if (!tokensOverlap(flat[start]!, phrase[0]!)) continue;
+        const positions = [start];
+        let previous = start;
+        let matched = true;
+        for (let wordIndex = 1; wordIndex < phrase.length; wordIndex++) {
+          const limit = Math.min(flat.length, previous + COMPARATOR_GAP + 2);
+          let found = -1;
+          for (let j = previous + 1; j < limit; j++) {
+            if (tokensOverlap(flat[j]!, phrase[wordIndex]!)) {
+              found = j;
+              break;
+            }
+          }
+          if (found < 0) {
+            matched = false;
+            break;
+          }
+          positions.push(found);
+          previous = found;
+        }
+        if (matched) anchors[kind].push(...positions);
+      }
+    }
+  }
+  return { flat, clauseOf, anchors };
+}
+
+function ungroundedFrames(copyText: string, groundingSource: string): FrameHit[] {
+  const { flat, clauseOf, anchors } = comparatorIndex(groundingSource);
+
+  /**
+   * Where the frame's object words occur in the merchant's input, as spans
+   * of the flat stream: the object's words in order, only function words
+   * allowed between them ("home and office"). A per-word-anywhere match is
+   * not an occurrence — "stainless steel base" grounds the object of
+   * "longer than stainless steel mugs" word by word, but only a real
+   * occurrence can sit in a comparator's neighbourhood.
+   */
+  const occurrences = (
+    objectTokens: readonly string[],
+  ): Array<{ start: number; end: number; clause: number }> => {
+    const found: Array<{ start: number; end: number; clause: number }> = [];
+    for (let i = 0; i < flat.length; i++) {
+      let cursor = i;
+      let start = -1;
+      let end = -1;
+      for (const objectToken of objectTokens) {
+        while (cursor < flat.length && FRAME_STOP_WORDS.has(flat[cursor]!)) {
+          cursor++;
+        }
+        if (
+          cursor >= flat.length ||
+          !groundingOverlap(flat[cursor]!, objectToken)
+        ) {
+          start = -1;
+          break;
+        }
+        if (start < 0) start = cursor;
+        end = cursor;
+        cursor++;
+      }
+      if (start >= 0 && end >= start) {
+        found.push({ start, end, clause: clauseOf[start]! });
+      }
+    }
+    return found;
+  };
+
+  /**
+   * A comparator of this kind in the occurrence's neighbourhood: the same
+   * clause, or within COMPARATOR_WINDOW tokens of the occurrence.
+   */
+  const comparatorNear = (
+    kind: FrameHit["kind"],
+    occurrence: { start: number; end: number; clause: number },
+  ): boolean =>
+    anchors[kind].some(
+      (anchor) =>
+        clauseOf[anchor] === occurrence.clause ||
+        (anchor < occurrence.start
+          ? occurrence.start - anchor
+          : anchor - occurrence.end) <= COMPARATOR_WINDOW,
+    );
+
   const hits: FrameHit[] = [];
   for (const piece of copyText.split(CLAUSE_BOUNDARY)) {
     const tokens = normalizeText(piece).split(" ").filter(Boolean);
@@ -1379,26 +1576,31 @@ function ungroundedFrames(
       }
       return words;
     };
-    const rejectIfUngrounded = (kind: FrameHit["kind"], from: number): void => {
+    const rejectIfUnsupported = (
+      kind: FrameHit["kind"],
+      from: number,
+    ): void => {
       const words = objectTokens(from);
       if (words.length === 0) return;
-      if (words.every(groundedToken)) return;
-      hits.push({ kind, object: words.join(" ") });
+      const asserted = occurrences(words).some((occ) =>
+        comparatorNear(kind, occ),
+      );
+      if (!asserted) hits.push({ kind, object: words.join(" ") });
     };
     for (let index = 0; index < tokens.length; index++) {
       const token = tokens[index]!;
       if (token === "than") {
         const marker = tokens[index - 1] ?? "";
         if (marker.length >= 5 && marker.endsWith("er")) {
-          rejectIfUngrounded("comparative", index + 1);
+          rejectIfUnsupported("comparative", index + 1);
         }
       } else if (tokensOverlap(token, "suits")) {
-        rejectIfUngrounded("positioning", index + 1);
+        rejectIfUnsupported("positioning", index + 1);
       } else if (
         (tokensOverlap(token, "ideal") || tokensOverlap(token, "perfect")) &&
         tokens[index + 1] === "for"
       ) {
-        rejectIfUngrounded("positioning", index + 2);
+        rejectIfUnsupported("positioning", index + 2);
       }
     }
   }
@@ -1447,7 +1649,13 @@ export type ClaimScanArgs = {
  *   ("suits/perfect for/ideal for <X>") must have every content word of <X>
  *   grounded in the notes — "keeps drinks warm longer than thinner materials"
  *   and "suits both home and office settings" shipped because no claim word
- *   fires on the frame's invented object (round 6, 2026-11-18).
+ *   fires on the frame's invented object (round 6, 2026-11-18) — AND the
+ *   notes must assert the comparison itself: a comparator of the frame's
+ *   kind ("longer", "better", "more/less … than"; "ideal", "perfect",
+ *   "suits", "suitable for", "designed for") within the object's own
+ *   neighbourhood (the same clause or a short token window), or "keeps
+ *   drinks warm longer than stainless steel mugs" still ships from notes
+ *   that only mention a "stainless steel base" (round 7, 2026-11-18).
  * All remain denylist-shaped heuristics, not fact verification.
  */
 export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
@@ -1621,10 +1829,13 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
 
   // Comparative and positioning frames (round 6): "longer than thinner
   // materials" and "suits both home and office settings" shipped because no
-  // claim word fires on the frame's invented object. Every content word of a
-  // frame's object must be grounded in the notes — a synthetic hit, like the
-  // counts above, with the frame kind naming the shape.
-  for (const frame of ungroundedFrames(copyText, groundingTokens)) {
+  // claim word fires on the frame's invented object. Round 7 adds the second
+  // gate: the object's words in the notes are not enough — the notes must
+  // also ASSERT the comparison or positioning near them, or "keeps drinks
+  // warm longer than stainless steel mugs" still ships from notes that only
+  // mention a "stainless steel base". A synthetic hit, like the counts
+  // above, with the frame kind naming the shape.
+  for (const frame of ungroundedFrames(copyText, groundingSource)) {
     const key = `frame:${frame.kind}:${frame.object}`;
     if (!seen.has(key)) {
       seen.add(key);
