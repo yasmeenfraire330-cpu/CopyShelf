@@ -10,7 +10,8 @@ import {
   runGenerationAttempts,
   scanClaims,
 } from "../generation-core";
-import type { CopyBlocks } from "../tones";
+import type { CopyBlocks, ToneId } from "../tones";
+import { TONES } from "../tones";
 
 /**
  * F1 — post-generation fact check.
@@ -844,5 +845,212 @@ describe("2026-11-18 controls — the honest restatements must keep shipping", (
       { notes: "blue mug, 350 ml, blue glaze", productName: PRODUCT_NAME },
     );
     expect(violations).toEqual([]);
+  });
+});
+
+describe("round-2 defects — attached units, word numerals, bidirectional negation (2026-11-18)", () => {
+  /**
+   * The owner's reproduction of PR #14 found four escapes: an attached unit
+   * ("500ml" never tokenised as a value+unit pair), numbers written as words
+   * ("five ml", "five hundred ml" — not parsed into values), and negation
+   * that only ran one way (affirmative notes grounded a negated copy). Each
+   * defect below carries its honest twin — the near-identical copy that must
+   * still ship — because over-rejection is the worse failure this round.
+   *
+   * The fact gate runs after generation, identically for all four tones:
+   * tone shapes the prompt, never the validation. Every defect and control is
+   * therefore exercised as tone × output field — each tone id against each of
+   * the eight fields the product generates (title, five bullets, description,
+   * meta description) — so no spelling of a defect can hide in one field.
+   */
+
+  const toneIds: ToneId[] = TONES.map((tone) => tone.id);
+  expect(toneIds).toEqual(["confident", "friendly", "technical", "playful"]);
+
+  const PLACEMENTS = [
+    "title",
+    "bullet 1",
+    "bullet 2",
+    "bullet 3",
+    "bullet 4",
+    "bullet 5",
+    "description",
+    "metaDescription",
+  ] as const;
+  type Placement = (typeof PLACEMENTS)[number];
+
+  /** Copy whose only risky words are the injected claim, in one field. */
+  function copyWithClaimIn(placement: Placement, claim: string): CopyBlocks {
+    const bullets = [
+      "Stoneware body",
+      "Everyday use",
+      "Simple form",
+      "Sold individually",
+      "For coffee or tea",
+    ];
+    const copy: CopyBlocks = {
+      title: "Stoneware Mug",
+      bullets,
+      description: "A stoneware mug for everyday use.",
+      metaDescription: "Stoneware mug for everyday use.",
+    };
+    if (placement === "title") {
+      copy.title = `Stoneware Mug, ${claim}`;
+    } else if (placement === "description") {
+      copy.description = `A stoneware mug for everyday use. ${claim}.`;
+    } else if (placement === "metaDescription") {
+      copy.metaDescription = `${claim}. Stoneware mug.`;
+    } else {
+      copy.bullets[Number(placement.slice("bullet ".length)) - 1] = claim;
+    }
+    return copy;
+  }
+
+  /**
+   * Run one claim through every tone × field and return the cases that did
+   * not behave as wanted. "reject" demands exactly one violation — the
+   * targeted term — so an accidental extra rejection shows up here too.
+   */
+  function gridFailures(
+    notes: string,
+    claim: string,
+    want: "reject" | "accept",
+    wantedTerm?: string,
+  ): string[] {
+    const failures: string[] = [];
+    const args = { notes, productName: "Stoneware Mug" };
+    for (const tone of toneIds) {
+      for (const placement of PLACEMENTS) {
+        const violations = findUnsupportedClaims(
+          copyWithClaimIn(placement, claim),
+          args,
+        ).map((hit) => hit.term);
+        if (
+          want === "accept" &&
+          violations.length > 0
+        ) {
+          failures.push(
+            `${tone}/${placement}: rejected [${violations.join(", ")}]`,
+          );
+        }
+        if (
+          want === "reject" &&
+          !(
+            wantedTerm !== undefined &&
+            violations.length === 1 &&
+            violations[0] === wantedTerm
+          )
+        ) {
+          failures.push(
+            `${tone}/${placement}: got [${violations.join(", ")}], want exactly ["${wantedTerm}"]`,
+          );
+        }
+      }
+    }
+    return failures;
+  }
+
+  test("D1 — the attached unit '500ml' is rejected in every tone and field", () => {
+    const failures: string[] = [];
+    // All three spacings of the same invention; the spaced form was already
+    // caught at 677a781, the attached form escaped tokenisation entirely.
+    for (const claim of ["500ml capacity", "500 ml capacity", "500-ml capacity"]) {
+      failures.push(...gridFailures("350 ml stoneware mug", claim, "reject", "ml"));
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("D1 honest twin — an attached unit stating the notes' own value ships", () => {
+    const failures: string[] = [];
+    for (const claim of ["350ml capacity", "350 ml capacity", "350-ml capacity"]) {
+      failures.push(...gridFailures("350 ml stoneware mug", claim, "accept"));
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("D3/D4 — word numerals ('five ml', 'five hundred ml') are rejected in every tone and field", () => {
+    const failures: string[] = [];
+    for (const claim of ["five ml capacity", "five hundred ml capacity"]) {
+      failures.push(...gridFailures("350 ml stoneware mug", claim, "reject", "ml"));
+    }
+    expect(failures).toEqual([]);
+  });
+
+  test("D3/D4 honest twins — stated values written as words ship: restated, 'and'-joined, hyphenated, and word-notes round-trip", () => {
+    const failures: string[] = [];
+    // Same value, word spelling, from digit notes (the C2 control).
+    failures.push(
+      ...gridFailures(
+        "350 ml stoneware mug",
+        "three hundred and fifty ml capacity",
+        "accept",
+      ),
+    );
+    // Same value, word spelling, from the same word spelling in the notes.
+    failures.push(
+      ...gridFailures(
+        "five hundred ml stoneware mug",
+        "five hundred ml capacity",
+        "accept",
+      ),
+    );
+    // Hyphenated word numeral composes into the digit value in the notes.
+    failures.push(
+      ...gridFailures("25 ml stoneware mug", "twenty-five ml capacity", "accept"),
+    );
+    expect(failures).toEqual([]);
+  });
+
+  test("D5 — negated copy ('not dishwasher safe') from affirmative notes is rejected in every tone and field", () => {
+    expect(
+      gridFailures(
+        "dishwasher safe stoneware mug",
+        "not dishwasher safe",
+        "reject",
+        "dishwasher",
+      ),
+    ).toEqual([]);
+  });
+
+  test("D5 honest twins — the notes' own polarity restated ships, and the affirmative claim from the same notes still ships", () => {
+    // C3: the copy restating the notes' negation stays fine in every field.
+    expect(
+      gridFailures(
+        "not dishwasher safe stoneware mug",
+        "not dishwasher safe",
+        "accept",
+      ),
+    ).toEqual([]);
+    // The same notes with the claim stated affirmatively still ship.
+    expect(
+      gridFailures(
+        "dishwasher safe stoneware mug",
+        "dishwasher safe",
+        "accept",
+      ),
+    ).toEqual([]);
+  });
+
+  test("the round-1 controls keep passing on the round-2 code: value restated, spelling variants, colour", () => {
+    // Digit restatement and unit-spelling variants from the 2026-11-18 round-1 suite.
+    expect(
+      findUnsupportedClaims(
+        copyWithClaimIn("bullet 1", "350 ml capacity"),
+        { notes: "350 ml stoneware mug", productName: "Stoneware Mug" },
+      ).map((hit) => hit.term),
+    ).toEqual([]);
+    expect(
+      findUnsupportedClaims(
+        copyWithClaimIn("bullet 1", "16 oz capacity"),
+        { notes: "16 ounces", productName: "Stoneware Mug" },
+      ).map((hit) => hit.term),
+    ).toEqual([]);
+    // A converted value is still rejected as the safe side (round-1 behaviour).
+    expect(
+      findUnsupportedClaims(
+        copyWithClaimIn("bullet 1", "12 oz capacity"),
+        { notes: "350 ml stoneware mug", productName: "Stoneware Mug" },
+      ).map((hit) => hit.term),
+    ).toEqual(["oz"]);
   });
 });

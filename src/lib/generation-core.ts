@@ -163,10 +163,17 @@ export type ClaimFamily =
  * grounded as value+unit pairs (`extractValueUnitPairs` — "500 ml" does not
  * ground from notes "350 ml"), colours joined the physical list, and a term
  * the notes only mention negated ("not dishwasher safe") cannot ground an
- * affirmative copy occurrence (`negatedPositions`). All still denylist-shaped
- * heuristics, not fact verification: colour synonyms ("golden", "scarlet"),
- * word-numbers ("five liters") and unit conversions ("12 oz" from "350 ml" —
- * rejected as the safe side) stay outside or on the safe side of this check.
+ * affirmative copy occurrence (`negatedPositions`). Round 2 (2026-11-18)
+ * closed the three escapes the owner's reproduction found: attached units
+ * ("500ml" — tokenization now splits digit↔letter boundaries), numbers written
+ * as words ("five ml", "five hundred ml" — composed into the same value+unit
+ * pairs), and one-directional negation (affirmative notes now also reject a
+ * copy occurrence that sits wholly inside a negation window). All still
+ * denylist-shaped heuristics, not fact verification: colour synonyms
+ * ("golden", "scarlet") stay outside this check's reach, word numerals beyond
+ * the parser's zero-to-thousand integer vocabulary ("a million", fractions
+ * like "two and a half") are not read, and unit conversions ("12 oz" from
+ * "350 ml") remain rejected as the safe side.
  */
 export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
@@ -329,11 +336,18 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "environmental", words: ["waste"] },
 ];
 
-/** Lowercase, treat any dash/punctuation run as a space: "BPA-free" → "bpa free". */
+/**
+ * Lowercase, treat any dash/punctuation run as a space: "BPA-free" → "bpa
+ * free". Also split digit↔letter boundaries: "500ml" → "500 ml" (2026-11-18
+ * round 2 — the attached form must reach the unit-word term check, else the
+ * attached invention never becomes "present" and escapes the value+unit
+ * grounding entirely).
+ */
 function normalizeText(text: string): string {
   return text
     .toLowerCase()
     .replace(/[\u2010-\u2015]/g, "-")
+    .replace(/(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)/g, " ")
     .replace(/[^a-z0-9]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -398,6 +412,11 @@ function tokensOverlap(a: string, b: string): boolean {
 // "ml". Unit spellings are canonicalized ("ounces" grounds "oz") so a value is
 // not rejected over spelling. A converted value ("12 oz" from "350 ml") is an
 // assertion the notes do not make and is rejected — the safe side.
+// Round 2 (2026-11-18): the pair parser reads every spelling of the same
+// invention — attached ("500ml"), hyphenated ("500-ml") and numbers written
+// as words ("five ml", "five hundred ml", "three hundred and fifty ml") — on
+// BOTH sides, so a word value grounds a digit value and an invented one in
+// any spelling is still caught.
 // ---------------------------------------------------------------------------
 
 /** Canonical unit spellings, shared by extraction on both sides. */
@@ -429,7 +448,74 @@ const VALUE_UNIT_RE = new RegExp(
 
 export type ValueUnitPair = { value: number; unit: string };
 
-/** Every "number unit" pair in the text ("350 ml", "12-ounce", "500ml"). */
+/**
+ * Number words the word-numeral parser composes into a value: zero through
+ * nineteen, the tens, "hundred" and "thousand". Deliberately small —
+ * fractions ("half") and scales beyond a thousand ("a million") stay outside
+ * this check's reach (documented limitation).
+ */
+const WORD_NUMBERS: Readonly<Record<string, number>> = {
+  zero: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+  thirteen: 13,
+  fourteen: 14,
+  fifteen: 15,
+  sixteen: 16,
+  seventeen: 17,
+  eighteen: 18,
+  nineteen: 19,
+  twenty: 20,
+  thirty: 30,
+  forty: 40,
+  fifty: 50,
+  sixty: 60,
+  seventy: 70,
+  eighty: 80,
+  ninety: 90,
+  hundred: 100,
+  thousand: 1000,
+};
+
+/**
+ * Compose a run of number words into an integer: "three hundred and fifty" →
+ * 350, "five hundred" → 500, "twenty-five" → 25 (runs are split on hyphens
+ * before this sees them). Scales multiply what precedes them ("hundred") or
+ * fold it into the total ("thousand"); a bare scale word counts as one ("a
+ * hundred ml"). Words outside `WORD_NUMBERS` end the run before this is
+ * called, so "two and a half liter" simply produces no pair and stays on word
+ * grounding.
+ */
+function parseWordNumber(words: readonly string[]): number {
+  let total = 0;
+  let current = 0;
+  for (const word of words) {
+    const value = WORD_NUMBERS[word];
+    if (value === undefined) continue; // "and" joins a run, it adds nothing
+    if (value === 100) {
+      current = (current || 1) * 100;
+    } else if (value === 1000) {
+      total += (current || 1) * 1000;
+      current = 0;
+    } else {
+      current += value;
+    }
+  }
+  return total + current;
+}
+
+/** Every "number unit" pair in the text, however it is written: "350 ml",
+ * "12-ounce", "500ml", "five hundred ml", "three hundred and fifty ml". */
 export function extractValueUnitPairs(text: string): ValueUnitPair[] {
   const prepared = text
     .toLowerCase()
@@ -441,15 +527,45 @@ export function extractValueUnitPairs(text: string): ValueUnitPair[] {
     const unit = UNIT_ALIASES[match[2]!];
     if (Number.isFinite(value) && unit) pairs.push({ value, unit });
   }
+  // Word numerals (2026-11-18 round 2): "five ml" is a measurement too — a
+  // digit-only parser let an invented value written in words pass. A maximal
+  // run of number words (tolerating "and", hyphens already spaced) followed
+  // by a unit word yields the same pair its digit spelling would. Runs are
+  // composed on both sides, so "three hundred and fifty ml" grounds from
+  // notes "350 ml" and "five hundred ml" from notes "350 ml" does not.
+  const wordTokens = prepared
+    .replace(/-/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  for (let index = 0; index < wordTokens.length; index++) {
+    if (WORD_NUMBERS[wordTokens[index]!] === undefined) continue;
+    let end = index;
+    while (
+      end < wordTokens.length &&
+      (WORD_NUMBERS[wordTokens[end]!] !== undefined ||
+        wordTokens[end] === "and")
+    ) {
+      end++;
+    }
+    while (end > index && wordTokens[end - 1] === "and") end--;
+    const value = parseWordNumber(wordTokens.slice(index, end));
+    const unit =
+      end < wordTokens.length ? UNIT_ALIASES[wordTokens[end]!] : undefined;
+    if (unit) pairs.push({ value, unit });
+    index = end - 1;
+  }
   return pairs;
 }
 
 // ---------------------------------------------------------------------------
-// Negation polarity (2026-11-18): notes "not dishwasher safe" must not ground
-// an affirmative "dishwasher safe" — normalization used to strip "not" and
-// make the contradiction invisible. A term the notes only ever mention negated
-// rejects affirmative copy, while the copy restating the negation ("not
-// dishwasher safe", "hand wash only") still ships.
+// Negation polarity (2026-11-18, bidirectional as of round 2): notes "not
+// dishwasher safe" must not ground an affirmative "dishwasher safe" —
+// normalization used to strip "not" and make the contradiction invisible.
+// A term the notes only ever mention negated rejects affirmative copy, while
+// the copy restating the negation ("not dishwasher safe", "hand wash only")
+// still ships. Round 2 closes the mirror direction: a term the notes state
+// affirmatively must not ship negated either — copy "not dishwasher safe"
+// from notes "dishwasher safe" contradicts the merchant just as much.
 // ---------------------------------------------------------------------------
 
 /** The negation forms the notes use: "not X", "no X", "non-X", "without X",
@@ -460,21 +576,33 @@ const NEGATOR_TOKENS = new Set(["not", "no", "non", "without", "never"]);
  * Token indexes a negation reaches: the 1–3 tokens after a negator ("not
  * dishwasher safe"), the token before "free" ("bpa free") and up to two after
  * it ("free of bpa"). Deliberately shallow — it marks a window, not a parse.
+ * Windows do not cross clause boundaries (2026-11-18 round 2, found by the
+ * honest-copy controls): "Not dishwasher safe. Stoneware mug." must not mark
+ * "stoneware", and notes "BPA-free glaze, eco-friendly studio packaging" must
+ * not mark "eco" — a window that ran past the negated phrase swallowed the
+ * next clause's honest words and rejected them. Each clause piece is
+ * tokenized with the same normalizeText, so the concatenated tokens equal the
+ * whole-text tokens and the indexes stay aligned with `phraseMatches`.
  */
-function negatedPositions(tokens: string[]): Set<number> {
+function negatedPositions(rawText: string): Set<number> {
   const negated = new Set<number>();
-  const mark = (index: number) => {
-    if (index >= 0 && index < tokens.length) negated.add(index);
-  };
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index]!;
-    if (NEGATOR_TOKENS.has(token)) {
-      for (let reach = 1; reach <= 3; reach++) mark(index + reach);
-    } else if (token === "free") {
-      mark(index - 1);
-      mark(index + 1);
-      mark(index + 2);
+  let offset = 0;
+  for (const piece of rawText.split(/[.!?;:\n,]+/)) {
+    const tokens = normalizeText(piece).split(" ").filter(Boolean);
+    const mark = (index: number) => {
+      if (index >= 0 && index < tokens.length) negated.add(offset + index);
+    };
+    for (let index = 0; index < tokens.length; index++) {
+      const token = tokens[index]!;
+      if (NEGATOR_TOKENS.has(token)) {
+        for (let reach = 1; reach <= 3; reach++) mark(index + reach);
+      } else if (token === "free") {
+        mark(index - 1);
+        mark(index + 1);
+        mark(index + 2);
+      }
     }
+    offset += tokens.length;
   }
   return negated;
 }
@@ -542,11 +670,13 @@ export type ClaimScanArgs = {
  * grounded in the notes.
  *
  * Two 2026-11-18 refinements on top of word grounding: a measurement term
- * ("ml") whose copy occurrence asserts a number+unit ("500 ml") is grounded
- * only when the merchant's input states the same value with the same unit;
- * and a term the notes only ever mention negated ("not dishwasher safe")
- * cannot ground an affirmative copy occurrence. Both remain denylist-shaped
- * heuristics, not fact verification.
+ * ("ml") whose copy occurrence asserts a number+unit ("500 ml", attached
+ * "500ml", word-numeral "five hundred ml") is grounded only when the
+ * merchant's input states the same value with the same unit; and negation is
+ * bidirectional — a term the notes only ever mention negated cannot ground an
+ * affirmative copy occurrence, and a term the notes state affirmatively
+ * cannot ground a copy occurrence that sits wholly inside a negation window.
+ * Both remain denylist-shaped heuristics, not fact verification.
  */
 export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
   const groundingSource = [
@@ -575,8 +705,8 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
   ].join("\n");
   const copyTokens = normalizeText(copyText).split(" ").filter(Boolean);
   const copyPairs = extractValueUnitPairs(copyText);
-  const copyNegated = negatedPositions(copyTokens);
-  const groundingNegated = negatedPositions(groundingTokens);
+  const copyNegated = negatedPositions(copyText);
+  const groundingNegated = negatedPositions(groundingSource);
 
   const hits: ClaimHit[] = [];
   const seen = new Set<string>();
@@ -639,16 +769,33 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
       }
     }
 
-    // Polarity: when the notes mention the term only negated, affirmative
-    // copy is a contradiction; the copy restating the negation stays fine.
-    if (
-      isGrounded &&
-      occursOnlyNegated(groundingTokens, groundingNegated, term.words) &&
-      phraseMatches(copyTokens, term.words).some((positions) =>
-        positions.every((position) => !copyNegated.has(position)),
-      )
-    ) {
-      isGrounded = false;
+    // Polarity, bidirectional (2026-11-18 round 2): a term the notes mention
+    // only negated rejects an affirmative copy occurrence, and a term the
+    // notes state affirmatively rejects a copy occurrence that sits wholly
+    // inside a negation window — either way the copy contradicts the
+    // merchant. The copy restating the notes' own negation ("not dishwasher
+    // safe" from notes "not dishwasher safe") still ships on both sides.
+    const notesOnlyNegated = occursOnlyNegated(
+      groundingTokens,
+      groundingNegated,
+      term.words,
+    );
+    if (isGrounded) {
+      if (
+        notesOnlyNegated &&
+        phraseMatches(copyTokens, term.words).some((positions) =>
+          positions.every((position) => !copyNegated.has(position)),
+        )
+      ) {
+        isGrounded = false;
+      } else if (
+        !notesOnlyNegated &&
+        phraseMatches(copyTokens, term.words).some((positions) =>
+          positions.every((position) => copyNegated.has(position)),
+        )
+      ) {
+        isGrounded = false;
+      }
     }
 
     hits.push({
