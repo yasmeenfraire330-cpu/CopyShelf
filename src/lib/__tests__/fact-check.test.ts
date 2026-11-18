@@ -2332,11 +2332,140 @@ describe("round-7 defect — the comparison itself was never checked as made (20
     ).toEqual([]);
   });
 
-  test("a comparator inside the short window grounds the frame across commas", () => {
+  test("an ATTACHED comparison grounds the frame across commas — a detached comparator does not", () => {
+    // Round 8 narrowed round 7's window to attachment: the comparator must
+    // be `<comparator> … than <object>` in the notes' own wording, so a
+    // distant "longer" ("holds warmth longer") no longer pays for a frame
+    // whose object it never compared against — the safe direction, a retry.
+    expect(
+      violations(
+        "Keeps drinks warm longer than stainless steel mugs",
+        "ceramic mug, keeps drinks warm, warmer than stainless steel mugs",
+      ),
+    ).toEqual([]);
     expect(
       violations(
         "Keeps drinks warm longer than stainless steel mugs",
         "ceramic mug, keeps drinks warm, stainless steel base, holds warmth longer",
+      ),
+    ).toEqual(["comparative: stainless steel"]);
+  });
+});
+
+describe("round-8 defect — the comparator had to ATTACH to the object, not merely sit near it (2026-11-18)", () => {
+  /**
+   * The owner's round-8 brief (launch-kit/brief-fact-check-round8-2026-11-18):
+   * round 7 asked for the frame kind's comparator within a ±5-token window
+   * of the object's occurrence, but never required it to ATTACH to that
+   * object — a comparator belonging to a different comparison sat inside
+   * the window and licensed the claim. K01 and K02 below both shipped at
+   * 40f8445. The fix is adjacency: a comparative passes only when the notes
+   * contain `<comparator> [≤2 words] than <object>`, a positioning frame
+   * only when the notes contain `<positioning verb> [≤2 words] <object>`.
+   * Both directions are the acceptance test; the brief's one-word-gap
+   * controls still pass, and a few formerly-near-enough honest sentences
+   * now cost a retry (the safe direction).
+   */
+
+  const FILLER = [
+    "This listing describes the item using only the details supplied by the maker, and nothing beyond them.",
+    "If a detail you need is missing, send a message and it will be answered before you order.",
+    "Orders are checked and packed before they are sent out.",
+    "Colours may look slightly different from screen to screen.",
+    "Questions are welcome before or after an order is placed.",
+  ].join(" ");
+
+  const KETTLE =
+    "induction hob compatible, 1.7 l capacity, brushed steel finish, 22 x 22 x 24 cm, 900 g";
+
+  function leadCopy(lead: string): CopyBlocks {
+    let description = lead;
+    while (description.split(/\s+/).filter(Boolean).length < 102) {
+      description = `${description} ${FILLER}`;
+    }
+    return {
+      title: "Product listing",
+      bullets: [
+        lead,
+        "Details are listed exactly as supplied",
+        "Sold as described",
+        "Questions answered before ordering",
+        "Packed with care",
+      ],
+      description,
+      metaDescription: "Product details as supplied.",
+    };
+  }
+
+  const violations = (lead: string, notes: string): string[] =>
+    findUnsupportedClaims(leadCopy(lead), {
+      notes,
+      productName: "Kitchen item",
+      category: "Home",
+    }).map((hit) => hit.term);
+
+  test("K01/K02 reject — a comparator near the object no longer licenses the claim", () => {
+    // K01: the notes' "longer" belongs to "longer handle", a feature — no
+    // comparison at all, yet within five tokens of the object.
+    expect(
+      violations(
+        "Keeps drinks warm longer than stainless steel mugs",
+        "ceramic mug, longer handle, keeps drinks warm, stainless steel base",
+      ),
+    ).toEqual(["comparative: stainless steel"]);
+    // K02: the notes make a DIFFERENT comparison ("longer than thinner
+    // mugs") — it cannot pay for this one.
+    expect(
+      violations(
+        "Keeps drinks warm longer than stainless steel mugs",
+        "ceramic mug, keeps drinks warm longer than thinner mugs, stainless steel base",
+      ),
+    ).toEqual(["comparative: stainless steel"]);
+  });
+
+  test("paraphrases — the comparator attaches to a different object and licenses nothing", () => {
+    // "fast" describes the kettle, not a comparison against brushed steel.
+    expect(
+      violations(
+        "Boils faster than brushed steel kettles",
+        "electric kettle, boils water fast, brushed steel body",
+      ),
+    ).toEqual(["comparative: brushed steel"]);
+    // Positioning twin: the notes position the product for home offices and
+    // merely list "small kitchens" — "suits small kitchens" is invented.
+    expect(
+      violations(
+        "Suits small kitchens",
+        "designed for home offices, small kitchens",
+      ),
+    ).toEqual(["positioning: small kitchens"]);
+  });
+
+  test("the attached comparison still passes — the brief's honest controls", () => {
+    // One-word copy gap ("for longer than") — the notes state the whole
+    // comparison: `longer … than thinner mugs`.
+    expect(
+      violations(
+        "Keeps drinks warm for longer than thinner mugs",
+        "keeps drinks warm longer than thinner mugs",
+      ),
+    ).toEqual([]);
+    expect(
+      violations(
+        "Suits both home and office settings",
+        "suits home and office settings",
+      ),
+    ).toEqual([]);
+    expect(
+      violations(
+        "Designed for small kitchens",
+        "designed specifically for small kitchens",
+      ),
+    ).toEqual([]);
+    expect(
+      violations(
+        "Boils faster than standard kettles",
+        `${KETTLE}, boils faster than standard kettles`,
       ),
     ).toEqual([]);
   });
