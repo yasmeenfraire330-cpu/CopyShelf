@@ -35,12 +35,16 @@ export class FakeDb {
   stripeEvents: Row[] = [];
   passwordResets: Row[] = [];
   loginAttempts: Row[] = [];
+  purchaseReferences: Row[] = [];
+  purchases: Row[] = [];
   /** Every statement text that reached the fake, in order (for "no query ran" assertions). */
   statements: string[] = [];
   /** When set, any matching statement throws — used to simulate storage failures. */
   failOn: RegExp | null = null;
   private nextId = 1;
   private nextEventSeq = 1;
+  private nextReferenceSeq = 1;
+  private nextPurchaseSeq = 1;
 
   private id(): string {
     const value = this.nextId++;
@@ -122,18 +126,153 @@ export class FakeDb {
     }
 
     if (text.startsWith("update users set is_pro = true, stripe_customer_id = coalesce")) {
-      // checkout.session.completed: flag + persist the Stripe ids when present
-      // (a null id keeps whatever is already stored, like the real coalesce).
+      // Pro grant (D3): flagged by the reference's ACCOUNT id (values: cus, sub,
+      // accountId). Stripe ids persist when the event carries none (coalesce).
       const customerId = values[0] == null ? null : String(values[0]);
       const subscriptionId = values[1] == null ? null : String(values[1]);
-      const email = String(values[2]).toLowerCase();
-      const matched = this.users.filter((user) => String(user.email).toLowerCase() === email);
+      const accountId = String(values[2]);
+      const matched = this.users.filter((user) => String(user.id) === accountId);
       for (const user of matched) {
         user.is_pro = true;
         if (customerId !== null) user.stripe_customer_id = customerId;
         if (subscriptionId !== null) user.stripe_subscription_id = subscriptionId;
       }
       return matched.map((user) => ({ id: user.id }));
+    }
+
+    if (text.startsWith("select id, is_pro from users where id = ?")) {
+      // Purchase-reference issuance check (purchases.ts): the account must
+      // exist and not already be Pro.
+      const accountId = String(values[0]);
+      return this.users
+        .filter((user) => String(user.id) === accountId)
+        .map((user) => ({ id: user.id, is_pro: user.is_pro === true }));
+    }
+
+    if (text.startsWith("select id from users where stripe_subscription_id = ?")) {
+      // Invoice grant match (D3): the account is found by the STORED
+      // subscription id, never by email.
+      const subscriptionId = String(values[0]);
+      return this.users
+        .filter((user) => user.stripe_subscription_id === subscriptionId)
+        .map((user) => ({ id: user.id }));
+    }
+
+    // --- purchase_references (D3) --------------------------------------------
+    if (
+      text.startsWith(
+        "insert into purchase_references (reference_hash, account_id, issued_at, expires_at)",
+      )
+    ) {
+      const [referenceHash, refAccountId, issuedAt, expiresAt] = values;
+      if (!this.users.some((user) => user.id === refAccountId)) {
+        throw new Error(
+          "insert or update on table purchase_references violates foreign key constraint",
+        );
+      }
+      const row: Row = {
+        id: `00000000-0000-4000-8000-aaaaaaaa-${String(this.nextReferenceSeq++).padStart(12, "0")}`,
+        reference_hash: String(referenceHash),
+        account_id: String(refAccountId),
+        issued_at: String(issuedAt),
+        expires_at: String(expiresAt),
+        used_at: null,
+        checkout_session_id: null,
+        status: "issued",
+      };
+      this.purchaseReferences.push(row);
+      return [{ id: row.id }];
+    }
+
+    if (text.startsWith("select id, account_id, status, used_at, expires_at from purchase_references")) {
+      const referenceHash = String(values[0]);
+      return this.purchaseReferences
+        .filter((row) => row.reference_hash === referenceHash)
+        .map((row) => ({
+          id: row.id,
+          account_id: row.account_id,
+          status: row.status,
+          used_at: row.used_at,
+          expires_at: row.expires_at,
+        }));
+    }
+
+    if (text.startsWith("update purchase_references set status = 'paid'")) {
+      // The single-use claim: one conditional UPDATE; a loser gets no rows.
+      const [usedAt, checkoutSessionId, referenceId] = values;
+      const reference = this.purchaseReferences.find(
+        (row) => row.id === referenceId && row.status === "issued",
+      );
+      if (!reference) return [];
+      reference.status = "paid";
+      reference.used_at = String(usedAt);
+      reference.checkout_session_id = String(checkoutSessionId);
+      return [{ account_id: reference.account_id }];
+    }
+
+    if (text.startsWith("update purchase_references set status = 'refused'")) {
+      const referenceId = String(values[0]);
+      let changed = 0;
+      for (const row of this.purchaseReferences) {
+        if (row.id === referenceId && row.status === "issued") {
+          row.status = "refused";
+          changed += 1;
+        }
+      }
+      return changed > 0 ? [{ id: referenceId }] : [];
+    }
+
+    if (text.startsWith("update purchase_references set status = 'expired'")) {
+      const referenceId = String(values[0]);
+      let changed = 0;
+      for (const row of this.purchaseReferences) {
+        if (row.id === referenceId && row.status === "issued") {
+          row.status = "expired";
+          changed += 1;
+        }
+      }
+      return changed > 0 ? [{ id: referenceId }] : [];
+    }
+
+    // --- purchases (D3) -------------------------------------------------------
+    if (text.startsWith("insert into purchases (")) {
+      const [
+        purchaseAccountId,
+        stripeEventId,
+        purchaseCustomerId,
+        purchaseSubscriptionId,
+        purchaseInvoiceId,
+        purchaseProductId,
+        purchasePriceId,
+        amountPaid,
+        purchaseCurrency,
+        purchaseKind,
+        purchaseCreatedAt,
+      ] = values;
+      if (!this.users.some((user) => user.id === purchaseAccountId)) {
+        throw new Error("insert or update on table purchases violates foreign key constraint");
+      }
+      if (this.purchases.some((row) => row.stripe_event_id === String(stripeEventId))) {
+        // `on conflict (stripe_event_id) do nothing` — a replay never doubles.
+        return [];
+      }
+      const row: Row = {
+        id: `00000000-0000-4000-8000-bbbbbbbb-${String(this.nextPurchaseSeq++).padStart(12, "0")}`,
+        account_id: String(purchaseAccountId),
+        stripe_event_id: String(stripeEventId),
+        stripe_customer_id: purchaseCustomerId == null ? null : String(purchaseCustomerId),
+        stripe_subscription_id:
+          purchaseSubscriptionId == null ? null : String(purchaseSubscriptionId),
+        stripe_invoice_id: purchaseInvoiceId == null ? null : String(purchaseInvoiceId),
+        product_id: purchaseProductId == null ? null : String(purchaseProductId),
+        price_id: purchasePriceId == null ? null : String(purchasePriceId),
+        amount_paid: amountPaid == null ? null : Number(amountPaid),
+        currency: purchaseCurrency == null ? null : String(purchaseCurrency),
+        kind: String(purchaseKind),
+        created_at: String(purchaseCreatedAt),
+      };
+      this.purchases.push(row);
+      return [{ id: row.id }];
     }
 
     if (text.startsWith("update users set is_pro = false, stripe_subscription_id = case")) {

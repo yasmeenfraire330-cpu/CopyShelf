@@ -111,6 +111,43 @@ const STATEMENTS: string[] = [
   `create index if not exists login_attempts_email_time_idx on login_attempts (email, attempted_at)`,
   `create index if not exists login_attempts_ip_time_idx on login_attempts (ip, attempted_at)`,
   `create index if not exists login_attempts_attempted_idx on login_attempts (attempted_at)`,
+  // Purchase references (see purchases.ts, D3 design 2026-11-19): the ONLY
+  // account-binding a Pro grant may travel on. The signed-in account requests a
+  // reference, the server stores just the SHA-256 hash of the issued token bound
+  // to the account, and the buyer carries the token to Stripe's Payment Link as
+  // `client_reference_id`. One reference, one checkout attempt, 24 hours.
+  // Additive — nothing existing changes shape, `users.is_pro` is untouched.
+  `create table if not exists purchase_references (
+     id uuid primary key default gen_random_uuid(),
+     reference_hash text not null unique,
+     account_id uuid not null references users (id) on delete cascade,
+     issued_at timestamptz not null,
+     expires_at timestamptz not null,
+     used_at timestamptz,
+     checkout_session_id text,
+     status text not null default 'issued'
+   )`,
+  `create index if not exists purchase_references_account_idx on purchase_references (account_id)`,
+  `create index if not exists purchase_references_expires_idx on purchase_references (expires_at)`,
+  // Purchases (D3 design §3.2): one row per ACCEPTED payment, so "what was
+  // bought" is answerable — the allowlisted price, the amount, the Stripe ids.
+  // `stripe_event_id` is unique, which makes a redelivery a no-op here too.
+  `create table if not exists purchases (
+     id uuid primary key default gen_random_uuid(),
+     account_id uuid not null references users (id) on delete cascade,
+     stripe_event_id text not null unique,
+     stripe_customer_id text,
+     stripe_subscription_id text,
+     stripe_invoice_id text,
+     product_id text,
+     price_id text,
+     amount_paid bigint,
+     currency text,
+     kind text not null,
+     created_at timestamptz not null
+   )`,
+  `create index if not exists purchases_account_idx on purchases (account_id)`,
+  `create index if not exists purchases_subscription_idx on purchases (stripe_subscription_id)`,
 ];
 
 /** Run the DDL straight through. Always safe to call; never cached. */
