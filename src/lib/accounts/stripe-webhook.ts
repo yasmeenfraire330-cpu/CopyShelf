@@ -42,8 +42,16 @@ import { redactResetLink } from "./reset-tokens";
  *    layer knows which secret verified a delivery and rejects one whose
  *    `livemode` flag contradicts that secret (live secret ↔ livemode:true,
  *    test secret ↔ livemode:false) with a 400 — nothing applied, nothing
- *    recorded. A payload without the flag is not a contradiction (real Stripe
- *    envelopes always carry it).
+ *    recorded.
+ * 5. FAIL CLOSED (2026-11-19): this endpoint applies LIVE events only. A
+ *    delivery whose `livemode` is not exactly `true` — test-mode, or the flag
+ *    missing altogether — is refused with a 400 before the event log or the
+ *    users table is touched, whichever webhook secrets happen to be
+ *    configured. A test-mode subscription must never buy real entitlement, so
+ *    STRIPE_TEST_WEBHOOK_SECRET being present in production is treated as the
+ *    configuration mistake it is, not as a licence to grant. Local test-mode
+ *    runs opt in explicitly with STRIPE_ALLOW_TEST_EVENTS=1, which is never
+ *    set in production.
  *
  * Events handled:
  *   - checkout.session.completed        → is_pro = true  (matched by
@@ -1382,13 +1390,29 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
     return plainResponse(400, "Invalid payload.");
   }
 
+  // FAIL CLOSED (2026-11-19): live events only. The check is on the event's own
+  // `livemode` flag, so it holds whichever webhook secrets are configured —
+  // a test-mode delivery is refused even when STRIPE_TEST_WEBHOOK_SECRET is
+  // present and verifies it. `livemode` must be exactly true: a missing flag is
+  // not evidence of live mode (every real Stripe envelope carries it), so
+  // absence fails closed too. A local test-mode run opts in explicitly with
+  // STRIPE_ALLOW_TEST_EVENTS=1, which is never set in production. Refused
+  // deliveries touch neither the event log nor the users table.
+  const allowTestEvents = process.env.STRIPE_ALLOW_TEST_EVENTS === "1";
+  const livemode = (event as { livemode?: unknown } | null)?.livemode;
+  if (!allowTestEvents && livemode !== true) {
+    console.error(
+      "[copyshelf] Stripe webhook rejected an event: this endpoint accepts live events only, and this delivery was not a live event. Nothing applied, nothing recorded.",
+    );
+    return plainResponse(400, "This endpoint accepts live events only.");
+  }
+
   // A3 (2026-11-16 audit): reject a delivery whose `livemode` flag contradicts
   // the secret that verified it — a live-signed test-flagged event (or the
   // reverse) is a cross-mode delivery and must not touch this endpoint's data.
-  // A payload without the flag is not a contradiction: real Stripe envelopes
-  // always carry `livemode`, and absence cannot be judged either way. Rejected
+  // This remains meaningful for an opted-in test run; in production the gate
+  // above has already refused anything that is not a live event. Rejected
   // deliveries apply nothing and record nothing.
-  const livemode = (event as { livemode?: unknown } | null)?.livemode;
   const modeContradiction =
     (verifiedWith === "live" && livemode === false) || (verifiedWith === "test" && livemode === true);
   if (modeContradiction) {

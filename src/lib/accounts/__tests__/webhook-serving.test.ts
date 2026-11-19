@@ -42,6 +42,10 @@ const VALID_EVENT = JSON.stringify({
   id: "evt_serving_valid",
   type: "checkout.session.completed",
   created: Math.floor(Date.now() / 1000),
+  // Since 2026-11-19 the endpoint is live-only: a real Stripe envelope always
+  // carries `livemode`, and the handler refuses anything that is not exactly
+  // true. Fixtures must therefore say which mode they are.
+  livemode: true,
   data: {
     object: {
       object: "checkout.session",

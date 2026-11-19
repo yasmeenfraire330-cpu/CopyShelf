@@ -521,15 +521,20 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
   });
 
   test(
-    "GAP(A3) test-mode endpoint isolation: with ONLY the test secret configured a test-mode delivery " +
-      "(livemode:false) is accepted and a delivery signed with any other secret is rejected",
+    "FAIL-CLOSED (2026-11-19): with ONLY the test secret configured a test-mode delivery " +
+      "(livemode:false) is REFUSED — the endpoint is live-only — and a delivery signed with any " +
+      "other secret is refused too",
     async () => {
       setSecrets(null, TEST_SECRET);
 
+      // This used to be accepted (the old GAP(A3) behaviour: a test-only
+      // endpoint applied test-mode events). Fail-closed refuses it: a test-mode
+      // subscription must never buy real entitlement.
       const testDelivery = servingEvent({ id: "evt_audit_testonly_1", livemode: false });
-      const ok = await post(server, testDelivery, signedHeader(testDelivery, TEST_SECRET));
-      expect(ok.status).toBe(200);
-      expect(fake.users[0]?.is_pro).toBe(true);
+      const refused = await post(server, testDelivery, signedHeader(testDelivery, TEST_SECRET));
+      expect(refused.status).toBe(400);
+      expect(fake.users[0]?.is_pro ?? false).toBe(false);
+      expect(fake.stripeEvents.length).toBe(0);
 
       const foreign = servingEvent({ id: "evt_audit_testonly_2", livemode: true });
       const rejected = await post(server, foreign, signedHeader(foreign, LIVE_SECRET));
@@ -539,8 +544,25 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
   );
 
   test(
-    "DEFECT(A3) a delivery signed with the LIVE secret but flagged livemode:false is a cross-mode " +
-      "contradiction: rejected 400, nothing applied, nothing recorded",
+    "FAIL-CLOSED (2026-11-19): a local run that opts in with STRIPE_ALLOW_TEST_EVENTS=1 still " +
+      "applies a test-mode delivery — the escape hatch is explicit and is never set in production",
+    async () => {
+      setSecrets(null, TEST_SECRET);
+      process.env.STRIPE_ALLOW_TEST_EVENTS = "1";
+      try {
+        const testDelivery = servingEvent({ id: "evt_audit_testonly_optin", livemode: false });
+        const ok = await post(server, testDelivery, signedHeader(testDelivery, TEST_SECRET));
+        expect(ok.status).toBe(200);
+        expect(fake.users[0]?.is_pro).toBe(true);
+      } finally {
+        delete process.env.STRIPE_ALLOW_TEST_EVENTS;
+      }
+    },
+  );
+
+  test(
+    "DEFECT(A3) a delivery signed with the LIVE secret but flagged livemode:false is refused 400, " +
+      "nothing applied, nothing recorded",
     async () => {
       const payload = servingEvent({ id: "evt_audit_crossmode_1", livemode: false });
       const response = await post(server, payload, signedHeader(payload, LIVE_SECRET));
@@ -548,7 +570,11 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
       expect(response.status).toBe(400);
       expect(fake.users.length).toBe(0);
       expect(fake.stripeEvents.length).toBe(0);
-      expect(errLines.some((line) => line.includes("cross-mode"))).toBe(true);
+      // Since 2026-11-19 the fail-closed gate fires before the cross-mode check,
+      // so the refusal is logged as live-only rather than as a contradiction.
+      expect(
+        errLines.some((line) => line.includes("cross-mode") || line.includes("live events only")),
+      ).toBe(true);
     },
   );
 
@@ -568,28 +594,32 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
   );
 
   test(
-    "GAP(A3) the mode check rejects only a contradiction — test-secret + livemode:false (the " +
-      "test-mode battery's shape) and live-secret + livemode:true both still apply",
+    "FAIL-CLOSED (2026-11-19): with both secrets configured, live-secret + livemode:true applies " +
+      "and test-secret + livemode:false (the test-mode battery's shape) is REFUSED",
     async () => {
       setSecrets(LIVE_SECRET, TEST_SECRET);
 
       const live = servingEvent({ id: "evt_audit_mode_ok_1", livemode: true });
       expect((await post(server, live, signedHeader(live, LIVE_SECRET))).status).toBe(200);
 
+      // The exact shape that granted production Pro to a test-mode checkout
+      // before 2026-11-19. It must never apply again.
       const testMode = servingEvent({ id: "evt_audit_mode_ok_2", livemode: false, email: "second-audit@example.com" });
-      expect((await post(server, testMode, signedHeader(testMode, TEST_SECRET))).status).toBe(200);
-      expect(fake.users.length).toBe(2);
+      expect((await post(server, testMode, signedHeader(testMode, TEST_SECRET))).status).toBe(400);
+      expect(fake.users.length).toBe(1);
+      expect(fake.users.some((u) => u.email === "second-audit@example.com")).toBe(false);
     },
   );
 
   test(
-    "GAP(A3) a payload with NO livemode flag is not a contradiction: real Stripe envelopes always " +
-      "carry the flag, and absence cannot be judged either way",
+    "FAIL-CLOSED (2026-11-19): a payload with NO livemode flag is refused — absence is not evidence " +
+      "of live mode, so it fails closed rather than open",
     async () => {
       const payload = servingEvent({ id: "evt_audit_noflag" });
       const response = await post(server, payload, signedHeader(payload, LIVE_SECRET));
-      expect(response.status).toBe(200);
-      expect(fake.users[0]?.is_pro).toBe(true);
+      expect(response.status).toBe(400);
+      expect(fake.users[0]?.is_pro ?? false).toBe(false);
+      expect(fake.stripeEvents.length).toBe(0);
     },
   );
 });
