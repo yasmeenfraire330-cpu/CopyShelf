@@ -762,6 +762,23 @@ async function applyGrantEvent(
   if (invoiceStatus && invoiceStatus !== "paid") {
     return { ok: true, applied: false, matched: 0 };
   }
+  // D2 (2026-11-19): the invoice must also show that money actually moved.
+  // `amount_paid` is the collected total in integer minor units; a $0 invoice —
+  // what a trial or a 100%-off coupon emits, and the likelier $0 route for a
+  // subscription than a checkout session — used to pass this gate and grant Pro
+  // for nothing. CopyShelf has neither coupons nor trials, so no legitimate
+  // invoice reaches $0 and refusing it costs no paying customer anything. A
+  // missing or unreadable amount fails closed: without it we cannot tell a real
+  // renewal from a zero-value one, so the invoice grants nothing. The refusal
+  // happens before any grant or event-log write, and the event is still
+  // acknowledged so Stripe does not retry it forever.
+  const invoiceAmountPaid =
+    typeof object.amount_paid === "number" && Number.isInteger(object.amount_paid)
+      ? object.amount_paid
+      : null;
+  if (invoiceAmountPaid === null || invoiceAmountPaid <= 0) {
+    return { ok: true, applied: false, matched: 0 };
+  }
   const invoiceEmail = invoiceBillingEmail(object);
   if (!isValidEmail(invoiceEmail)) {
     // Nothing to match against — acknowledge so Stripe does not retry forever.

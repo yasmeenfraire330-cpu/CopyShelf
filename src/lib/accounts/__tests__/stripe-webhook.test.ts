@@ -335,6 +335,7 @@ describe("paid invoices", () => {
           customer: "cus_test_123",
           subscription: "sub_test_456",
           customer_email: "Merchant@Example.com",
+          amount_paid: 1200,
         },
       },
     };
@@ -365,6 +366,7 @@ describe("paid invoices", () => {
           customer: "cus_test_123",
           subscription: "sub_test_456",
           customer_details: { email: "merchant@example.com" },
+          amount_paid: 1200,
         },
       },
     };
@@ -393,6 +395,7 @@ describe("paid invoices", () => {
         object: {
           object: "invoice",
           customer: "cus_test_123",
+          amount_paid: 1200,
           lines: {
             data: [
               {
@@ -429,6 +432,7 @@ describe("paid invoices", () => {
           object: "invoice",
           customer: "cus_test_123",
           customer_email: "merchant@example.com",
+          amount_paid: 1200,
         },
       },
     };
@@ -452,6 +456,7 @@ describe("paid invoices", () => {
           customer: "cus_test_123",
           subscription: "sub_test_456",
           customer_email: "someone@else.org",
+          amount_paid: 1200,
         },
       },
     };
@@ -479,7 +484,7 @@ describe("paid invoices", () => {
     const event = {
       type: "invoice.paid",
       data: {
-        object: { object: "invoice", customer: "cus_test_123", subscription: "sub_test_456" },
+        object: { object: "invoice", customer: "cus_test_123", subscription: "sub_test_456", amount_paid: 1200 },
       },
     };
 
@@ -507,6 +512,7 @@ describe("paid invoices", () => {
           object: "invoice",
           subscription: "sub_renewal",
           customer_email: "merchant@example.com",
+          amount_paid: 1200,
         },
       },
     };
@@ -573,6 +579,8 @@ function invoiceEvent(id: string, created: number | null, object: Fixture = {}):
         subscription: "sub_reg_1",
         customer_email: "merchant@example.com",
         status: "paid",
+        // A real $12 renewal in minor units; the grant requires amount_paid > 0.
+        amount_paid: 1200,
         ...object,
       },
     },
@@ -644,6 +652,53 @@ describe("checkout payment_status gate (D2: grant only on paid)", () => {
     expect(result.matched).toBe(0);
     expect(fake.users[0]?.is_pro).toBe(false);
     expect(fake.stripeEvents).toHaveLength(0);
+  });
+});
+
+describe("invoice amount_paid gate (D2: grant only when money moved)", () => {
+  /**
+   * D2 (2026-11-19): a paid invoice means Pro only when money actually moved.
+   * `amount_paid` is the collected total in integer minor units; a $0 invoice —
+   * what a trial or a 100%-off coupon emits, and the likelier $0 route for a
+   * subscription than a checkout session — used to pass the status gate and
+   * grant Pro for nothing. A missing or unreadable amount fails closed: without
+   * it a real renewal cannot be told apart from a zero-value one. A refusal
+   * happens before any grant or event-log write, so nothing is recorded.
+   */
+
+  test("a $0 invoice grants nothing and records no event", async () => {
+    fake.users.push(proUser());
+    const result = await applyStripeEvent(fake.sql, invoiceEvent("evt_d2_zero", T0, { amount_paid: 0 }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.matched).toBe(0);
+    expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
+    expect(fake.stripeEvents).toHaveLength(0);
+  });
+
+  test("a missing amount_paid fails closed and grants nothing", async () => {
+    fake.users.push(proUser());
+    const result = await applyStripeEvent(fake.sql, invoiceEvent("evt_d2_noamount", T0, { amount_paid: undefined }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.matched).toBe(0);
+    expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.stripeEvents).toHaveLength(0);
+  });
+
+  test("a real $12 renewal invoice still grants Pro and records the event", async () => {
+    fake.users.push(proUser());
+    const result = await applyStripeEvent(fake.sql, invoiceEvent("evt_d2_real", T0, { amount_paid: 1200 }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.users[0]?.stripe_subscription_id).toBe("sub_reg_1");
+    expect(fake.stripeEvents).toHaveLength(1);
   });
 });
 
