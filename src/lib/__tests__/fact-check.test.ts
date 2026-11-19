@@ -2126,9 +2126,11 @@ describe("round-6 defects — the five shipping claims, `not rated for`, and the
   });
 
   test("D01/D06 reject on the ungrounded frame object — comparative and positioning", () => {
+    // Round 9 made "warm" a claim word, so this copy now also owes the notes a
+    // "warm" grounding — the frame hit joins it instead of replacing it.
     expect(
       violations("Ceramic keeps drinks warm longer than thinner materials", MUG),
-    ).toEqual(["comparative: thinner materials"]);
+    ).toEqual(["warm", "comparative: thinner materials"]);
     expect(
       violations(
         "Quietly confident design suits both home and office settings",
@@ -2468,5 +2470,94 @@ describe("round-8 defect — the comparator had to ATTACH to the object, not mer
         `${KETTLE}, boils faster than standard kettles`,
       ),
     ).toEqual([]);
+  });
+});
+
+describe("round-9 defects — the ungrounded-adjective allowlist (2026-11-18)", () => {
+  /**
+   * The round-9 brief (launch-kit/brief-fact-check-round9-2026-11-18): "warm",
+   * "cool", "non slip", "lightweight", "comfortable" and "easy to clean" were
+   * absent from CLAIM_TERMS, so no term ever fired on them — on notes
+   * describing an unrelated bamboo board, "Keeps drinks warm", "Holds warmth
+   * for hours" and "Non slip" shipped while "keeps drinks hot" and
+   * "insulated" rejected. They are claim words now, grounded like every other
+   * term; the colour sense of "cool" and "warm" keeps working through word
+   * grounding.
+   */
+  function leadCopy(lead: string): CopyBlocks {
+    let description = lead;
+    while (description.split(/\s+/).filter(Boolean).length < 102) {
+      description = `${description} ${CLEAN_FILLER}`;
+    }
+    return {
+      title: "Product listing",
+      bullets: [
+        lead,
+        "Details are listed exactly as supplied",
+        "Sold as described",
+        "Questions answered before ordering",
+        "Packed with care",
+      ],
+      description,
+      metaDescription: "Product details as supplied.",
+    };
+  }
+
+  const violations = (lead: string, notes: string): string[] =>
+    findUnsupportedClaims(leadCopy(lead), {
+      notes,
+      productName: "Kitchen item",
+      category: "Home",
+    }).map((hit) => hit.term);
+
+  const BOARD = "bamboo chopping board, 38 x 28 x 2 cm, dishwasher safe";
+
+  test("the allowlist rejects — no comparison, no contradiction, just ungrounded", () => {
+    expect(violations("Keeps drinks warm", BOARD)).toEqual(["warm"]);
+    expect(violations("Keeps food warm", BOARD)).toEqual(["warm"]);
+    expect(violations("Warm to the touch", BOARD)).toEqual(["warm"]);
+    expect(violations("Holds warmth for hours", BOARD)).toEqual(["warmth"]);
+    expect(violations("Keeps drinks cool", BOARD)).toEqual(["cool"]);
+    expect(violations("Non slip", BOARD)).toEqual(["slip"]);
+    expect(violations("Anti slip base", BOARD)).toEqual(["slip"]);
+    expect(violations("Lightweight", BOARD)).toEqual(["lightweight"]);
+    expect(violations("Comfortable", BOARD)).toEqual(["comfortable"]);
+    expect(violations("All-day comfort", BOARD)).toEqual(["comfort"]);
+    expect(violations("Easy to clean", BOARD)).toEqual(["easy clean"]);
+  });
+
+  test("the colour sense of cool and warm is not a claim", () => {
+    // Notes state the colour modifier: the copy ships.
+    expect(
+      violations("Cool grey stoneware mug", "cool grey stoneware mug"),
+    ).toEqual([]);
+    expect(
+      violations("Warm white stoneware mug", "warm white stoneware mug"),
+    ).toEqual([]);
+    // A modifier the notes never state is the invention it always was.
+    expect(violations("Cool grey stoneware mug", "grey stoneware mug")).toEqual(
+      ["cool"],
+    );
+  });
+
+  test("the brief's honest controls — asserted, they pass", () => {
+    expect(
+      violations(
+        "Keeps drinks warm for about an hour",
+        "keeps drinks warm for about an hour",
+      ),
+    ).toEqual([]);
+    expect(violations("Non slip base", "non slip base")).toEqual([]);
+    expect(violations("Lightweight", "lightweight, 400 g")).toEqual([]);
+    expect(
+      violations("Easy to clean", "easy to clean, dishwasher safe"),
+    ).toEqual([]);
+    // A stated claim grounds its sibling form (the round-6 weigh/weight rule):
+    // notes "keeps drinks warm" ground copy "holds warmth", notes
+    // "comfortable grip" ground copy "all-day comfort".
+    expect(
+      violations("Holds warmth for hours", "keeps drinks warm"),
+    ).toEqual([]);
+    expect(violations("All-day comfort", "comfortable grip")).toEqual([]);
   });
 });

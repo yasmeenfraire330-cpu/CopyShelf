@@ -193,7 +193,15 @@ export type ClaimFamily =
  * "bamboo", still passes), word numerals beyond the parser's zero-to-thousand
  * integer vocabulary ("a million") are not read, and "quarter"/"third" word
  * fractions are deliberately unparsed (they miscompose after a numeral; the
- * digit-fraction and glyph forms cover them).
+ * digit-fraction and glyph forms cover them). Round 9 (2026-11-18) closed the
+ * family the owner originally reported: an adjective allowlist that shipped
+ * ungrounded. "warm", "warmth", "cool", "slip", "lightweight", "comfortable"
+ * and "easy … clean" were simply absent from this list, so no term ever fired
+ * on them — "keeps drinks warm" reached a listing whose notes never mention
+ * temperature while "keeps drinks hot" rejected. They are claim words now,
+ * grounded like every other term; "warm" and "cool" keep their colour-modifier
+ * sense working through the same word grounding ("cool grey" ships when the
+ * notes say "cool grey").
  */
 export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
@@ -229,6 +237,14 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "physical", words: ["glossy"] },
   { family: "physical", words: ["smooth"] },
   { family: "physical", words: ["textured"] },
+  // Round 9 (2026-11-18): the heft family's other pole and the feel family's
+  // comfort claims — "lightweight" shipped on notes that never mention weight
+  // at all, "comfortable" on notes that never mention feel. The irregular
+  // group below bridges grounding between "comfort" and "comfortable", whose
+  // shallow stems share nothing.
+  { family: "physical", words: ["lightweight"] },
+  { family: "physical", words: ["comfortable"] },
+  { family: "physical", words: ["comfort"] },
   // A stated dimension is only honest if the notes carry the unit (e.g. "350 ml").
   { family: "physical", words: ["ml"] },
   { family: "physical", words: ["oz"] },
@@ -358,6 +374,30 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "performance", words: ["freezer"] },
   { family: "performance", words: ["microwave"] },
   { family: "performance", words: ["induction"] },
+  // Round 9 (2026-11-18): the ungrounded-adjective allowlist. "warm", "cool",
+  // "slip" and "easy … clean" shipped on copy whose notes never mentioned them
+  // — the owner's original live complaint ("keeps drinks warm" reaching a
+  // listing whose notes say nothing about temperature, while "keeps drinks
+  // hot" correctly rejected). They join the claim vocabulary and require
+  // grounding like every term. "warmth" is its own term: shallow stemming
+  // never connects it to "warm" (the irregular group below carries the
+  // grounding bridge). "slip" is the bare claim word so "non slip",
+  // "non-slip", "anti slip" and "slip-resistant" all fire — and the phrase's own
+  // "non" is a negator that marks notes and copy alike, so notes "non slip
+  // base" still ground copy "Non slip base" (the polarity rule compares like
+  // with like). "easy … clean" stays a phrase: bare "easy" is puffery
+  // vocabulary far beyond this claim ("an easy pour"), and bare "clean" would
+  // fire on "wipes clean" and "pours cleanly". "warm" and "cool" double as
+  // colour modifiers ("cool grey", "warm white"): word grounding keeps the
+  // colour path honest — notes "cool grey" ground copy "cool grey" exactly
+  // like the sage/forest modifiers above, while a colour the notes state
+  // without the modifier ("grey" → copy "cool grey") now rejects as the
+  // invented modifier it is.
+  { family: "performance", words: ["warm"] },
+  { family: "performance", words: ["warmth"] },
+  { family: "performance", words: ["cool"] },
+  { family: "performance", words: ["slip"] },
+  { family: "performance", words: ["easy", "clean"] },
 
   // certification — only if stated.
   { family: "certification", words: ["fda"] },
@@ -432,6 +472,12 @@ function normalizeText(text: string): string {
  */
 const IRREGULAR_STEM_GROUPS: ReadonlyArray<readonly string[]> = [
   ["weigh", "weighs", "weighed", "weighing", "weight", "weights", "weighted"],
+  // Round 9 (2026-11-18): derivational pairs with no shared shallow ending —
+  // notes "keeps drinks warm" must ground the copy claim word "warmth" and
+  // notes "comfortable grip" the copy claim word "comfort", exactly as
+  // "weighs" grounds "weight". Grounding only — never the presence scan.
+  ["warm", "warms", "warmed", "warming", "warmth", "warmths"],
+  ["comfort", "comforts", "comfortable", "comfortably", "comforting"],
 ];
 
 function stemsFor(token: string): string[] {
