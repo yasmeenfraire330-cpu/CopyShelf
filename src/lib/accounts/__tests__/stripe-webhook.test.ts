@@ -595,6 +595,58 @@ function deletionEvent(id: string, created: number | null, object: Fixture = {})
   };
 }
 
+describe("checkout payment_status gate (D2: grant only on paid)", () => {
+  /**
+   * D2 (2026-11-19): the checkout grant requires payment_status === "paid".
+   * "no_payment_required" — Stripe's answer when nothing was owed (a 100%-off
+   * coupon or a trial) — used to pass the gate and grant Pro for $0. CopyShelf
+   * has neither coupons nor trials, so no legitimate checkout reaches that
+   * status and refusing it costs no paying customer anything. A refusal
+   * happens before any grant or event-log write, so nothing is recorded.
+   */
+
+  test("payment_status no_payment_required is refused and grants nothing", async () => {
+    fake.users.push(proUser());
+    const result = await applyStripeEvent(
+      fake.sql,
+      checkoutEvent("evt_d2_npr", T0, { payment_status: "no_payment_required" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.matched).toBe(0);
+    expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
+    expect(fake.stripeEvents).toHaveLength(0);
+  });
+
+  test("payment_status paid still grants Pro and records the event", async () => {
+    fake.users.push(proUser());
+    const result = await applyStripeEvent(fake.sql, checkoutEvent("evt_d2_paid", T0));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(result.matched).toBe(1);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.users[0]?.stripe_subscription_id).toBe("sub_reg_1");
+    expect(fake.stripeEvents).toHaveLength(1);
+  });
+
+  test("an unrecognised payment_status is refused", async () => {
+    fake.users.push(proUser());
+    const result = await applyStripeEvent(
+      fake.sql,
+      checkoutEvent("evt_d2_unknown", T0, { payment_status: "processing" }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(false);
+    expect(result.matched).toBe(0);
+    expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.stripeEvents).toHaveLength(0);
+  });
+});
+
 describe("durable event log: idempotency and ordering (stale-event regressions)", () => {
   test("the audit repro: replaying the same checkout event after cancellation is a no-op", async () => {
     fake.users.push(proUser());

@@ -693,10 +693,13 @@ async function applyGrantEvent(
     // older payloads, so absence counts as valid (real events carry both).
     const sessionStatus = typeof object.status === "string" ? object.status : "";
     const paymentStatus = typeof object.payment_status === "string" ? object.payment_status : "";
-    if (
-      (sessionStatus && sessionStatus !== "complete") ||
-      (paymentStatus && paymentStatus !== "paid" && paymentStatus !== "no_payment_required")
-    ) {
+    // D2 (2026-11-19): Pro is granted only when payment_status is exactly
+    // "paid". "no_payment_required" — Stripe's answer when nothing was owed, as
+    // with a 100%-off coupon or a trial — used to pass this gate and grant Pro
+    // for $0. CopyShelf has neither coupons nor trials, so no legitimate
+    // checkout reaches that status; refusing it costs no paying customer
+    // anything. Any other unrecognised status is refused the same way.
+    if ((sessionStatus && sessionStatus !== "complete") || (paymentStatus && paymentStatus !== "paid")) {
       return { ok: true, applied: false, matched: 0 };
     }
     // 2026-11-13 billing-safety fix (finding 4): only a SUBSCRIPTION checkout
