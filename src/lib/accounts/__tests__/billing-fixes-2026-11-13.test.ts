@@ -78,6 +78,7 @@ function invoice(args: {
         customer: args.customerId ?? "cus_C",
         subscription: args.subscriptionId,
         customer_email: EMAIL,
+        amount_paid: 1200,
       },
     },
   };
