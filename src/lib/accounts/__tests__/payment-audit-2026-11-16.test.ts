@@ -90,6 +90,8 @@ const invoiceObject = (email: string, status = "paid", subscriptionId = "sub_aud
   subscription: subscriptionId,
   customer: "cus_audit_1",
   customer_email: email,
+  // A real $12 renewal in minor units; the grant requires amount_paid > 0.
+  amount_paid: 1200,
   lines: { data: [] },
 });
 

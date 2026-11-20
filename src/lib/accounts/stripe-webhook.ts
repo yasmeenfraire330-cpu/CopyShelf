@@ -693,10 +693,13 @@ async function applyGrantEvent(
     // older payloads, so absence counts as valid (real events carry both).
     const sessionStatus = typeof object.status === "string" ? object.status : "";
     const paymentStatus = typeof object.payment_status === "string" ? object.payment_status : "";
-    if (
-      (sessionStatus && sessionStatus !== "complete") ||
-      (paymentStatus && paymentStatus !== "paid" && paymentStatus !== "no_payment_required")
-    ) {
+    // D2 (2026-11-19): Pro is granted only when payment_status is exactly
+    // "paid". "no_payment_required" — Stripe's answer when nothing was owed, as
+    // with a 100%-off coupon or a trial — used to pass this gate and grant Pro
+    // for $0. CopyShelf has neither coupons nor trials, so no legitimate
+    // checkout reaches that status; refusing it costs no paying customer
+    // anything. Any other unrecognised status is refused the same way.
+    if ((sessionStatus && sessionStatus !== "complete") || (paymentStatus && paymentStatus !== "paid")) {
       return { ok: true, applied: false, matched: 0 };
     }
     // 2026-11-13 billing-safety fix (finding 4): only a SUBSCRIPTION checkout
@@ -757,6 +760,23 @@ async function applyGrantEvent(
   // Same payload-status rule as the checkout: the invoice must say it is paid.
   const invoiceStatus = typeof object.status === "string" ? object.status : "";
   if (invoiceStatus && invoiceStatus !== "paid") {
+    return { ok: true, applied: false, matched: 0 };
+  }
+  // D2 (2026-11-19): the invoice must also show that money actually moved.
+  // `amount_paid` is the collected total in integer minor units; a $0 invoice —
+  // what a trial or a 100%-off coupon emits, and the likelier $0 route for a
+  // subscription than a checkout session — used to pass this gate and grant Pro
+  // for nothing. CopyShelf has neither coupons nor trials, so no legitimate
+  // invoice reaches $0 and refusing it costs no paying customer anything. A
+  // missing or unreadable amount fails closed: without it we cannot tell a real
+  // renewal from a zero-value one, so the invoice grants nothing. The refusal
+  // happens before any grant or event-log write, and the event is still
+  // acknowledged so Stripe does not retry it forever.
+  const invoiceAmountPaid =
+    typeof object.amount_paid === "number" && Number.isInteger(object.amount_paid)
+      ? object.amount_paid
+      : null;
+  if (invoiceAmountPaid === null || invoiceAmountPaid <= 0) {
     return { ok: true, applied: false, matched: 0 };
   }
   const invoiceEmail = invoiceBillingEmail(object);
