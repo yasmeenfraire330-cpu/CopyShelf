@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { FakeDb } from "./fake-db";
 import { applyStripeEvent, type StripeEventResult } from "../stripe-webhook";
+import { issuePurchaseReference } from "../purchases";
+import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
 
 /**
  * Regression tests for the five owner-approved billing-safety findings
@@ -18,16 +20,58 @@ import { applyStripeEvent, type StripeEventResult } from "../stripe-webhook";
  * Promise.all — the fake serializes statements, so these pin the invariants
  * (one account, one boolean, detection), not millisecond interleaving (the
  * audit's A6, out of scope here).
+ *
+ * D3 fixture note (2026-11-19): grants now travel only on a verified purchase
+ * reference bound to the seeded account, with an allowlisted price. Every
+ * checkout fixture therefore gains `client_reference_id` + the allowlisted
+ * price/amount fields, and invoices gain `amount_paid` — the fields D3
+ * requires. The assertions are unchanged from main.
  */
 
 const EMAIL = "merchant@example.com";
 /** A second email, for the no-account (provisioning) paths. */
 const BUYER = "buyer@example.com";
 
+const MONTHLY: AllowlistedPrice = { product: "prod_test_pro", amount: 1200, currency: "usd" };
+const YEARLY: AllowlistedPrice = { product: "prod_test_pro", amount: 12000, currency: "usd" };
+const TEST_PRICES: Record<string, AllowlistedPrice> = {
+  price_test_monthly: MONTHLY,
+  price_test_yearly: YEARLY,
+};
+
 let fake: FakeDb;
+/** References issued while the account is still not Pro (issue-time refuses Pro accounts). */
+let refTokens: string[];
+let nextRef = 0;
+
 beforeEach(() => {
   fake = new FakeDb();
+  setCopyShelfPricesForTests(TEST_PRICES);
+  refTokens = [];
+  nextRef = 0;
 });
+afterEach(() => {
+  setCopyShelfPricesForTests(null);
+});
+
+/** Issue `count` purchase references for the seeded account, through the production path. */
+async function issueReferences(count: number): Promise<void> {
+  const account = fake.users[0];
+  if (!account) throw new Error("seed the account before issuing references");
+  for (let i = 0; i < count; i += 1) {
+    const issued = await issuePurchaseReference(fake.sql, String(account.id));
+    if (!issued.ok) throw new Error(`reference issue failed: ${issued.code}`);
+    refTokens.push(issued.token);
+  }
+}
+
+/** The next fixture reference, in issue order. */
+function reference(): string {
+  const token = refTokens[nextRef];
+  nextRef += 1;
+  if (!token) throw new Error("fixture ran out of purchase references");
+  return token;
+}
 
 /** Stripe `created` timestamps (unix seconds), spaced to be unambiguous. */
 const T0 = 1_700_000_000;
@@ -42,7 +86,11 @@ function checkout(args: {
   subscriptionId?: string;
   email?: string;
   mode?: string;
+  /** D3: the purchase reference the grant travels on (required for a grant). */
+  reference?: string;
 }): Record<string, unknown> {
+  // sub_y is the yearly purchase in these fixtures; everything else is monthly.
+  const yearly = args.subscriptionId === "sub_y";
   return {
     id: args.eventId,
     type: "checkout.session.completed",
@@ -56,6 +104,10 @@ function checkout(args: {
         customer_details: { email: args.email ?? EMAIL },
         customer: args.customerId ?? "cus_C",
         subscription: args.subscriptionId ?? "sub_m",
+        amount_total: yearly ? YEARLY.amount : MONTHLY.amount,
+        currency: "usd",
+        line_items: { data: [{ price: { id: yearly ? "price_test_yearly" : "price_test_monthly" } }] },
+        ...(args.reference === undefined ? {} : { client_reference_id: args.reference }),
       },
     },
   };
@@ -78,7 +130,9 @@ function invoice(args: {
         customer: args.customerId ?? "cus_C",
         subscription: args.subscriptionId,
         customer_email: EMAIL,
-        amount_paid: 1200,
+        amount_paid: MONTHLY.amount,
+        currency: "usd",
+        lines: { data: [{ price: { id: "price_test_monthly" } }] },
       },
     },
   };
@@ -142,15 +196,18 @@ function seededAccount(): void {
 /** The monthly-then-yearly overlap: one account, two live subscriptions. */
 async function seedMonthlyThenYearly(): Promise<void> {
   seededAccount();
+  await issueReferences(2);
   await applyStripeEvent(fake.sql, checkout({
     eventId: "evt_chk_m",
     created: T0,
     subscriptionId: "sub_m",
+    reference: reference(),
   }));
   await applyStripeEvent(fake.sql, checkout({
     eventId: "evt_chk_y",
     created: T1,
     subscriptionId: "sub_y",
+    reference: reference(),
   }));
 }
 
@@ -199,7 +256,8 @@ describe("finding 1: overlapping subscriptions — deleting one never revokes th
 
   test("deleting the ONLY subscription still clears Pro (single-subscription behavior unchanged)", async () => {
     seededAccount();
-    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m" }));
+    await issueReferences(1);
+    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m", reference: reference() }));
     expect(fake.users[0]?.is_pro).toBe(true);
 
     const result = await applyStripeEvent(fake.sql, deletion({
@@ -251,10 +309,12 @@ describe("finding 1: overlapping subscriptions — deleting one never revokes th
 describe("finding 2: one active subscription per customer — duplicate handling and switching", () => {
   test("a duplicate checkout on an account that already holds an active subscription is detected, granted once, and flagged for refund", async () => {
     seededAccount();
+    await issueReferences(2);
     const monthly = (await applyStripeEvent(fake.sql, checkout({
       eventId: "evt_chk_m",
       created: T0,
       subscriptionId: "sub_m",
+      reference: reference(),
     }))) as StripeEventResult;
     expect(monthly.note).toBeUndefined();
 
@@ -262,6 +322,7 @@ describe("finding 2: one active subscription per customer — duplicate handling
       eventId: "evt_chk_y",
       created: T1,
       subscriptionId: "sub_y",
+      reference: reference(),
     }))) as StripeEventResult;
     expect(yearly.ok).toBe(true);
     // Money already charged on Stripe's side — fail-safe toward the paying
@@ -274,11 +335,27 @@ describe("finding 2: one active subscription per customer — duplicate handling
     expect(fake.users[0]?.is_pro).toBe(true);
   });
 
-  test("concurrent checkout attempts on the same email (no account yet): exactly one account, Pro granted", async () => {
+  test("concurrent checkout attempts from the same buyer (signed in before paying): exactly one account, Pro granted", async () => {
     // Two different subscriptions bought at the same instant by the same
-    // email, racing through provisioning: the unique lower(email) constraint
-    // means exactly ONE account can exist afterwards, whoever loses the race
-    // falls through to the ordinary grant, and the buyer ends Pro either way.
+    // buyer, racing through the grant path: the buyer signed in BEFORE paying
+    // (D3 — the upgrade flow issues the references to the signed-in account),
+    // so each checkout carries its own reference bound to that one account.
+    // Exactly ONE account exists afterwards, the buyer ends Pro either way,
+    // and the second grant is the flagged duplicate.
+    const buyerAccount = {
+      id: "00000000-0000-4000-8000-000000000002",
+      email: BUYER,
+      password_hash: "hash",
+      is_pro: false,
+      created_at: new Date().toISOString(),
+    };
+    fake.users.push(buyerAccount);
+    const buyerId = String(buyerAccount.id);
+    for (let i = 0; i < 2; i += 1) {
+      const issued = await issuePurchaseReference(fake.sql, buyerId);
+      if (!issued.ok) throw new Error(`reference issue failed: ${issued.code}`);
+      refTokens.push(issued.token);
+    }
     const [a, b] = await Promise.all([
       applyStripeEvent(fake.sql, checkout({
         eventId: "evt_chk_m",
@@ -286,6 +363,7 @@ describe("finding 2: one active subscription per customer — duplicate handling
         email: BUYER,
         customerId: "cus_buyer",
         subscriptionId: "sub_m",
+        reference: reference(),
       })),
       applyStripeEvent(fake.sql, checkout({
         eventId: "evt_chk_y",
@@ -293,6 +371,7 @@ describe("finding 2: one active subscription per customer — duplicate handling
         email: BUYER,
         customerId: "cus_buyer",
         subscriptionId: "sub_y",
+        reference: reference(),
       })),
     ]);
     expect(a.ok).toBe(true);
@@ -300,7 +379,7 @@ describe("finding 2: one active subscription per customer — duplicate handling
     expect(fake.users).toHaveLength(1);
     expect(fake.users[0]?.email).toBe(BUYER);
     expect(fake.users[0]?.is_pro).toBe(true);
-    expect(fake.passwordResets).toHaveLength(1); // one claim email, not two
+    expect(fake.passwordResets).toHaveLength(0); // no claim email — the account existed before payment (D3)
   });
 
   test("identical concurrent redeliveries (same event id): one log row, one account, no corruption", async () => {
@@ -308,9 +387,11 @@ describe("finding 2: one active subscription per customer — duplicate handling
     // records (the A6 window), so a "duplicate" note is only guaranteed for
     // sequential delivery — but the durable log's unique event id still ends
     // with exactly one row and the account with exactly one grant.
+    seededAccount();
+    await issueReferences(2);
     const [a, b] = await Promise.all([
-      applyStripeEvent(fake.sql, checkout({ eventId: "evt_same", created: T0, subscriptionId: "sub_m" })),
-      applyStripeEvent(fake.sql, checkout({ eventId: "evt_same", created: T0, subscriptionId: "sub_m" })),
+      applyStripeEvent(fake.sql, checkout({ eventId: "evt_same", created: T0, subscriptionId: "sub_m", reference: reference() })),
+      applyStripeEvent(fake.sql, checkout({ eventId: "evt_same", created: T0, subscriptionId: "sub_m", reference: reference() })),
     ]);
     expect(a.ok).toBe(true);
     expect(b.ok).toBe(true);
@@ -322,7 +403,8 @@ describe("finding 2: one active subscription per customer — duplicate handling
 
   test("monthly→yearly switch, step 1: renewals of the SAME subscription never flag a duplicate", async () => {
     seededAccount();
-    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m" }));
+    await issueReferences(1);
+    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m", reference: reference() }));
     const renewal = (await applyStripeEvent(fake.sql, invoice({
       eventId: "evt_inv_m1",
       created: T1,
@@ -335,7 +417,8 @@ describe("finding 2: one active subscription per customer — duplicate handling
   test("monthly→yearly switch, step 2 (the documented safe process): the monthly ends at period end, then the yearly is bought — no overlap, no double grant, no access gap", async () => {
     seededAccount();
     // The buyer is on monthly.
-    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m" }));
+    await issueReferences(2);
+    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m", reference: reference() }));
     expect(fake.users[0]?.is_pro).toBe(true);
     // They cancel the monthly; Pro runs through the paid period…
     await applyStripeEvent(fake.sql, deletion({ eventId: "evt_del_m", created: T1, subscriptionId: "sub_m" }));
@@ -344,6 +427,7 @@ describe("finding 2: one active subscription per customer — duplicate handling
       eventId: "evt_chk_y",
       created: T2,
       subscriptionId: "sub_y",
+      reference: reference(),
     }))) as StripeEventResult;
     expect(yearly.applied).toBe(true);
     expect(yearly.note).toBeUndefined(); // a switch, not a second concurrent subscription
@@ -411,7 +495,8 @@ describe("finding 3: the stale-drop scenario end to end (ordering-log poisoning)
     // exists in the log). The per-subscription outcome must match the
     // late-delivered case above: monthly ends, log consistent.
     seededAccount();
-    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m" }));
+    await issueReferences(2);
+    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m", reference: reference() }));
     await applyStripeEvent(fake.sql, deletion({ eventId: "evt_del_m", created: T0 + 1_800, subscriptionId: "sub_m" }));
     expect(fake.users[0]?.is_pro).toBe(false); // only subscription → clears
     // Then the yearly is bought (after the monthly actually ended).
@@ -419,6 +504,7 @@ describe("finding 3: the stale-drop scenario end to end (ordering-log poisoning)
       eventId: "evt_chk_y",
       created: T2,
       subscriptionId: "sub_y",
+      reference: reference(),
     }))) as StripeEventResult;
     expect(yearly.applied).toBe(true);
     expect(yearly.note).toBeUndefined();
@@ -427,8 +513,9 @@ describe("finding 3: the stale-drop scenario end to end (ordering-log poisoning)
 
   test("a genuinely superseded cancellation stays stale: a grant for the SAME subscription newer than the cancellation blocks it", async () => {
     seededAccount();
-    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m" }));
-    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m_again", created: T1, subscriptionId: "sub_m" }));
+    await issueReferences(2);
+    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m", created: T0, subscriptionId: "sub_m", reference: reference() }));
+    await applyStripeEvent(fake.sql, checkout({ eventId: "evt_chk_m_again", created: T1, subscriptionId: "sub_m", reference: reference() }));
     const staleCancellation = (await applyStripeEvent(fake.sql, deletion({
       eventId: "evt_del_m_old",
       created: T0 + 60, // older than the sub_m re-grant at T1
@@ -474,11 +561,13 @@ describe("finding 4: checkout mode classification", () => {
 
   test("a subscription-mode session still grants (positive classification)", async () => {
     seededAccount();
+    await issueReferences(1);
     const result = (await applyStripeEvent(fake.sql, checkout({
       eventId: "evt_sub_mode",
       created: T0,
       subscriptionId: "sub_m",
       mode: "subscription",
+      reference: reference(),
     }))) as StripeEventResult;
     expect(result.applied).toBe(true);
     expect(result.note).toBeUndefined();
@@ -487,11 +576,13 @@ describe("finding 4: checkout mode classification", () => {
 
   test("an old payload with no mode field but a subscription id still grants (documented tolerance)", async () => {
     seededAccount();
+    await issueReferences(1);
     const result = (await applyStripeEvent(fake.sql, checkout({
       eventId: "evt_legacy",
       created: T0,
       subscriptionId: "sub_m",
       // no `mode`
+      reference: reference(),
     }))) as StripeEventResult;
     expect(result.applied).toBe(true);
     expect(fake.users[0]?.is_pro).toBe(true);

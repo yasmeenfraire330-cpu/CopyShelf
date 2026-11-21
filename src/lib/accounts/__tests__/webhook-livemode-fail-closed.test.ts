@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { FakeDb } from "./fake-db";
 import { handleStripeWebhookRequest, setWebhookDatabaseForTests } from "../stripe-webhook";
+import { issuePurchaseReference } from "../purchases";
+import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
 
 /**
  * FAIL-CLOSED regression tests (2026-11-19, LB-2).
@@ -23,6 +25,12 @@ import { handleStripeWebhookRequest, setWebhookDatabaseForTests } from "../strip
  */
 
 const LIVE_SECRET = "whsec_live_failclosed_not_a_real_one";
+
+// D3: only allowlisted CopyShelf Pro prices grant Pro; the fixtures below buy
+// the monthly price at its allowlisted $12.00.
+const TEST_PRICES: Record<string, AllowlistedPrice> = {
+  price_test_monthly: { product: "prod_test_pro", amount: 1200, currency: "usd" },
+};
 const TEST_SECRET = "whsec_test_failclosed_not_a_real_one";
 const EMAIL = "failclosed@example.com";
 const NOW = Math.floor(Date.now() / 1000);
@@ -31,6 +39,10 @@ function signed(payload: string, secret: string, timestamp: number = NOW): strin
   const signature = createHmac("sha256", secret).update(`${String(timestamp)}.${payload}`).digest("hex");
   return `t=${String(timestamp)},v1=${signature}`;
 }
+
+// D3: a real checkout always carries the account's single-use purchase
+// reference — minted fresh for every test against the account seeded below.
+let referenceToken = "";
 
 function checkoutEvent(args: {
   id: string;
@@ -50,6 +62,10 @@ function checkoutEvent(args: {
         customer_details: { email: EMAIL },
         customer: "cus_failclosed",
         subscription: "sub_failclosed",
+        amount_total: 1200,
+        currency: "usd",
+        line_items: { data: [{ price: { id: "price_test_monthly" } }] },
+        client_reference_id: referenceToken,
       },
     },
   };
@@ -108,7 +124,7 @@ afterAll(() => {
   setWebhookDatabaseForTests(null);
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   fake = new FakeDb();
   setWebhookDatabaseForTests(fake.sql);
   fake.users.push({
@@ -118,6 +134,11 @@ beforeEach(() => {
     is_pro: false,
     created_at: new Date().toISOString(),
   });
+  // D3 fixture: the account signed in before paying; mint its reference.
+  const issued = await issuePurchaseReference(fake.sql, "00000000-0000-4000-8000-000000000042");
+  if (!issued.ok) throw new Error(`reference issue failed: ${issued.code}`);
+  referenceToken = issued.token;
+  setCopyShelfPricesForTests(TEST_PRICES);
   // The production configuration this defect was found in: BOTH secrets set,
   // no test-mode opt-in.
   process.env.STRIPE_WEBHOOK_SECRET = LIVE_SECRET;
@@ -126,6 +147,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setCopyShelfPricesForTests(null);
   setWebhookDatabaseForTests(null);
 });
 
