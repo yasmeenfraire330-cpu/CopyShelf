@@ -275,6 +275,16 @@ export class FakeDb {
       return [{ id: row.id }];
     }
 
+    if (text.startsWith("select account_id from purchases")) {
+      // Invoice-grant ownership fallback (D3): the account that BOUGHT the
+      // subscription, from the purchases record — newest purchase wins.
+      const subscriptionId = String(values[0]);
+      const matches = this.purchases
+        .filter((row) => row.stripe_subscription_id === subscriptionId)
+        .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+      return matches.slice(0, 1).map((row) => ({ account_id: row.account_id }));
+    }
+
     if (text.startsWith("update users set is_pro = false, stripe_subscription_id = case")) {
       // customer.subscription.deleted matched by customer id (values: sub, sub,
       // customer) or by email (values: sub, sub, email). The stored

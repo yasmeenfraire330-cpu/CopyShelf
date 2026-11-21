@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { FakeDb } from "./fake-db";
 import { applyStripeEvent } from "../stripe-webhook";
+import { issuePurchaseReference } from "../purchases";
+import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
 
 /**
  * Billing-safety audit probes — 2026-11-13 (owner-commissioned audit), now
@@ -27,9 +29,25 @@ import { applyStripeEvent } from "../stripe-webhook";
 
 const EMAIL = "merchant@example.com";
 
+const MONTHLY: AllowlistedPrice = { product: "prod_test_pro", amount: 1200, currency: "usd" };
+const YEARLY: AllowlistedPrice = { product: "prod_test_pro", amount: 12000, currency: "usd" };
+const TEST_PRICES: Record<string, AllowlistedPrice> = {
+  price_test_monthly: MONTHLY,
+  price_test_yearly: YEARLY,
+};
+
 let fake: FakeDb;
+/**
+ * D3 fixture: references issued up-front, while the account is still not Pro
+ * (the issuer refuses a Pro account). Every granting checkout below consumes
+ * the next one in order; the yearly checkout (sub_y) carries the yearly price.
+ */
+let refTokens: string[];
+let nextRef = 0;
+
 beforeEach(() => {
   fake = new FakeDb();
+  setCopyShelfPricesForTests(TEST_PRICES);
   fake.users.push({
     id: "00000000-0000-4000-8000-000000000001",
     email: EMAIL,
@@ -37,6 +55,28 @@ beforeEach(() => {
     is_pro: false,
     created_at: new Date().toISOString(),
   });
+  refTokens = [];
+  nextRef = 0;
+});
+afterEach(() => {
+  setCopyShelfPricesForTests(null);
+});
+
+/** The next fixture reference, in issue order. */
+function reference(): string {
+  const token = refTokens[nextRef];
+  nextRef += 1;
+  if (!token) throw new Error("fixture ran out of purchase references");
+  return token;
+}
+
+beforeEach(async () => {
+  const account = fake.users[0]!;
+  for (let i = 0; i < 3; i += 1) {
+    const issued = await issuePurchaseReference(fake.sql, String(account.id));
+    if (!issued.ok) throw new Error(`reference issue failed: ${issued.code}`);
+    refTokens.push(issued.token);
+  }
 });
 
 /** Stripe `created` timestamps (unix seconds), spaced to be unambiguous. */
@@ -51,6 +91,8 @@ function checkout(args: {
   customerId: string;
   subscriptionId: string;
 }): Record<string, unknown> {
+  // sub_y is the yearly purchase in these fixtures; everything else is monthly.
+  const yearly = args.subscriptionId === "sub_y";
   return {
     id: args.eventId,
     type: "checkout.session.completed",
@@ -63,6 +105,10 @@ function checkout(args: {
         customer_details: { email: EMAIL },
         customer: args.customerId,
         subscription: args.subscriptionId,
+        amount_total: yearly ? YEARLY.amount : MONTHLY.amount,
+        currency: "usd",
+        line_items: { data: [{ price: { id: yearly ? "price_test_yearly" : "price_test_monthly" } }] },
+        client_reference_id: reference(),
       },
     },
   };
@@ -85,6 +131,9 @@ function invoice(args: {
         customer: args.customerId,
         subscription: args.subscriptionId,
         customer_email: EMAIL,
+        amount_paid: MONTHLY.amount,
+        currency: "usd",
+        lines: { data: [{ price: { id: "price_test_monthly" } }] },
       },
     },
   };

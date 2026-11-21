@@ -874,15 +874,29 @@ async function applyInvoiceGrant(
   const candidates = await db<Row>`
     select id from users where stripe_subscription_id = ${invoiceSubscription}
   `;
-  const account = candidates[0];
-  if (!account) {
+  let accountId = candidates[0] ? String(candidates[0].id) : null;
+  if (!accountId) {
+    // The stored id was retired (a later subscription replaced it, or deleting
+    // the stored subscription retired it) — but the subscription itself may
+    // still be live and paying. D3's own purchases record is the ownership
+    // proof: the subscription was bought through this account's verified
+    // reference, so its renewal re-grants the SAME account. Still never an
+    // email; a subscription the account never bought matches nothing.
+    const owned = await db<Row>`
+      select account_id from purchases
+        where stripe_subscription_id = ${invoiceSubscription}
+        order by created_at desc
+        limit 1
+    `;
+    accountId = owned[0] ? String(owned[0].account_id) : null;
+  }
+  if (!accountId) {
     // A subscription our records do not anchor to an account: refused, loudly.
     console.error(
       `[copyshelf] Stripe webhook recorded a PAID invoice for subscription ${invoiceSubscription} but NO account holds that subscription id — nothing was granted. If this is a real CopyShelf customer, their account is missing its Stripe subscription id.`,
     );
     return refuseGrant(db, eventId, type, anchors, created, "unmatched_invoice");
   }
-  const accountId = String(account.id);
 
   // Same duplicate-subscription detection as the checkout path (finding 2):
   // a renewal invoice never triggers it (it names the subscription it renews),
