@@ -4,27 +4,31 @@
  * same applyStripeEvent the live webhook handler runs, against the real
  * database (no Stripe API calls, no test-mode objects, no charges).
  *
- *   bun scripts/qa-refund.ts provision <email> [customerId] [subscriptionId]
+ *   bun scripts/qa-refund.ts grant     <email> [customerId] [subscriptionId]
  *   bun scripts/qa-refund.ts refund    <email> [partial]
  *   bun scripts/qa-refund.ts ambiguous <email>            (two subs, id-less refund)
  *   bun scripts/qa-refund.ts cleanup   <email> <eventId...>
  *
- * `provision` exercises the no-account checkout grant first (the account it
- * creates is what the refund later clears). The claim email is NOT sent here —
- * the qa-provisioning script already verified that delivery; this harness
- * records the send instead so the run stays focused on refunds.
+ * D3 (2026-11-19): grants require an account that signed in BEFORE paying and
+ * holds a purchase reference — nothing is provisioned on payment any more, so
+ * `grant` issues a reference to the EXISTING non-Pro account and applies the
+ * checkout carrying it. With the shipped PLACEHOLDER allowlist every grant is
+ * REFUSED (price_not_allowlisted, fail closed); grants can be observed once the
+ * owner sets the two live price ids in src/lib/accounts/prices.ts.
  *
  * `refund` reads the account's stored Stripe customer id and builds a
  * correctly-shaped charge.refunded event around it (full refund, or `partial`
  * to assert Pro is preserved). `ambiguous` grants TWO subscriptions against
- * the same customer/email (the monthly + yearly case) and then delivers the
+ * the same account (the monthly + yearly case) and then delivers the
  * real-world shape — a FULL refund naming no subscription id — asserting the
  * ambiguity gate keeps Pro. `cleanup` removes every trace — the account and
  * the recorded stripe_events rows — and reports the post-cleanup counts, which
  * must all be 0.
  */
 import { sql } from "../src/db";
-import { applyStripeEvent, type ClaimMailer } from "../src/lib/accounts/stripe-webhook";
+import { applyStripeEvent } from "../src/lib/accounts/stripe-webhook";
+import { issuePurchaseReference } from "../src/lib/accounts/purchases";
+import { allowlistIsConfigured, COPY_SHELF_PRICES } from "../src/lib/accounts/prices";
 import type { Row, Sql } from "../src/lib/accounts/types";
 
 // Test-mode notice: STRIPE_TEST_SECRET_KEY (sk_test_…) present means the Stripe
@@ -40,7 +44,7 @@ const email = (emailRaw ?? "").trim().toLowerCase();
 const nowSeconds = Math.floor(Date.now() / 1000);
 
 if (!command || !email) {
-  console.error("usage: qa-refund.ts provision <email> [customerId] [subscriptionId]");
+  console.error("usage: qa-refund.ts grant     <email> [customerId] [subscriptionId]");
   console.error("       qa-refund.ts refund    <email> [partial]");
   console.error("       qa-refund.ts ambiguous <email>");
   console.error("       qa-refund.ts cleanup   <email> <eventId...>");
@@ -54,9 +58,79 @@ const refundEventId = `evt_qa_refund_refund_${stamp}`;
 const grantTwoEventId = `evt_qa_refund_grant2_${stamp}`;
 const ambiguousRefundEventId = `evt_qa_refund_ambrefund_${stamp}`;
 
-const noSendMailer: ClaimMailer = async () => {
-  console.log("(claim email skipped by this harness — qa-provisioning.ts covers delivery)");
-};
+/**
+ * Issue a purchase reference for an EXISTING non-Pro account — the D3
+ * replacement for the old no-account provisioning grant. References are all
+ * issued BEFORE any grant: the issuer refuses a Pro account, and the real
+ * duplicate case is two checkouts riding references issued before either
+ * completed.
+ */
+async function issueFor(emailArg: string): Promise<string> {
+  const rows = await db<Row>`
+    select id, is_pro from users where lower(email) = ${emailArg} limit 1
+  `;
+  const user = rows[0];
+  if (!user) {
+    console.error(
+      `no account for ${emailArg} — under D3 a grant requires the account to exist (sign-in before payment). Create it via sign-up first.`,
+    );
+    process.exit(1);
+  }
+  if (user.is_pro === true) {
+    console.error(`the account for ${emailArg} is already Pro — the reference issuer refuses a Pro account.`);
+    process.exit(1);
+  }
+  const issued = await issuePurchaseReference(db, String(user.id));
+  if (!issued.ok) {
+    console.error(`reference issue failed: ${issued.code}`);
+    process.exit(1);
+  }
+  return issued.token;
+}
+
+/** Apply one checkout event carrying a pre-issued reference. */
+async function applyGrant(
+  token: string,
+  emailArg: string,
+  customerId: string,
+  subscriptionId: string,
+  eventIdArg: string,
+  createdOffset: number,
+): Promise<void> {
+  const allowlistConfigured = allowlistIsConfigured();
+  const allowlisted = Object.entries(COPY_SHELF_PRICES)[0];
+  const priceId = allowlistConfigured ? allowlisted[0] : "price_test_monthly";
+  const amount = allowlistConfigured ? allowlisted[1].amount : 1200;
+  const result = await applyStripeEvent(db, {
+    id: eventIdArg,
+    created: nowSeconds + createdOffset,
+    type: "checkout.session.completed",
+    data: {
+      object: {
+        object: "checkout.session",
+        status: "complete",
+        payment_status: "paid",
+        customer_details: { email: emailArg },
+        customer: customerId,
+        subscription: subscriptionId,
+        amount_total: amount,
+        currency: "usd",
+        line_items: { data: [{ price: { id: priceId } }] },
+        client_reference_id: token,
+      },
+    },
+  });
+  if (!result.ok) {
+    console.error(`applyStripeEvent failed: ${result.reason}`);
+    process.exit(1);
+  }
+  if (!result.applied) {
+    console.error(
+      `grant for ${subscriptionId} did not apply (note=${result.note ?? "(none)"}). With the PLACEHOLDER allowlist this is the fail-closed rule working — run again after the owner sets the live price ids.`,
+    );
+    process.exit(1);
+  }
+}
 
 async function printAccount(label: string): Promise<Row | undefined> {
   const rows = await db<Row>`
@@ -101,37 +175,11 @@ if (command === "cleanup") {
   process.exit(0);
 }
 
-if (command === "provision") {
-  const existing = await db<Row>`
-    select id from users where lower(email) = ${email} limit 1
-  `;
-  if (existing.length > 0) {
-    console.error(`an account already exists for ${email} — run cleanup first so the no-account branch is exercised`);
-    process.exit(1);
-  }
-  const event = {
-    id: grantEventId,
-    created: nowSeconds,
-    type: "checkout.session.completed",
-    data: {
-      object: {
-        object: "checkout.session",
-        status: "complete",
-        payment_status: "paid",
-        customer_details: { email },
-        customer: process.argv[4] || "cus_qa_refund",
-        subscription: process.argv[5] || "sub_qa_refund",
-      },
-    },
-  };
-  const result = await applyStripeEvent(db, event, noSendMailer);
-  if (!result.ok) {
-    console.error(`applyStripeEvent failed: ${result.reason}`);
-    process.exit(1);
-  }
+if (command === "grant") {
+  const token = await issueFor(email);
+  await applyGrant(token, email, process.argv[4] || "cus_qa_refund", process.argv[5] || "sub_qa_refund", grantEventId, 0);
   console.log(`grant event id: ${grantEventId}`);
-  console.log(`grant result:   applied=${String(result.applied)} matched=${String(result.matched)} provisioned=${String(result.provisioned === true)}`);
-  await printAccount("after provision:");
+  await printAccount("after grant:");
   process.exit(0);
 }
 
@@ -177,39 +225,14 @@ if (command === "refund") {
 }
 
 if (command === "ambiguous") {
-  const existing = await db<Row>`
-    select id from users where lower(email) = ${email} limit 1
-  `;
-  if (existing.length > 0) {
-    console.error(`an account already exists for ${email} — run cleanup first`);
-    process.exit(1);
-  }
   const customerId = "cus_qa_ambiguous";
-  // Monthly + yearly: both sold against the same customer and billing email,
-  // exactly the two-payment-link shape that makes a refund ambiguous.
-  const grant = async (subscriptionId: string, eventId: string, offset: number): Promise<void> => {
-    const result = await applyStripeEvent(db, {
-      id: eventId,
-      created: nowSeconds + offset,
-      type: "checkout.session.completed",
-      data: {
-        object: {
-          object: "checkout.session",
-          status: "complete",
-          payment_status: "paid",
-          customer_details: { email },
-          customer: customerId,
-          subscription: subscriptionId,
-        },
-      },
-    }, noSendMailer);
-    if (!result.ok || !result.applied) {
-      console.error(`grant for ${subscriptionId} did not apply: ${result.ok ? JSON.stringify(result) : result.reason}`);
-      process.exit(1);
-    }
-  };
-  await grant("sub_qa_ambiguous_monthly", grantEventId, 0);
-  await grant("sub_qa_ambiguous_yearly", grantTwoEventId, 1);
+  // Monthly + yearly: two reference-bound grants on the SAME account, both
+  // riding references issued before either completed — exactly the
+  // two-payment shape that makes a refund ambiguous.
+  const tokenA = await issueFor(email);
+  const tokenB = await issueFor(email);
+  await applyGrant(tokenA, email, customerId, "sub_qa_ambiguous_monthly", grantEventId, 0);
+  await applyGrant(tokenB, email, customerId, "sub_qa_ambiguous_yearly", grantTwoEventId, 1);
   console.log(`grant event ids: ${grantEventId} ${grantTwoEventId}`);
   await printAccount("after two grants: ");
 

@@ -1,11 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { Row, Sql } from "./types";
-import { isValidEmail, normalizeEmail } from "./users";
+import { normalizeEmail } from "./users";
 import { ensureSchema } from "./schema";
-import { provisionProAccount, type ProvisionResult } from "./provisioning";
-import { sendClaimAccountEmail } from "./mail";
-import { redactResetLink } from "./reset-tokens";
+import { claimReference, findSpendableReference, insertPurchase, markReferenceRefused } from "./purchases";
+import { verifyAllowlistedPurchase } from "./prices";
 
 /**
  * Stripe webhook for CopyShelf Pro: turns Stripe's word into the `is_pro` flag.
@@ -46,22 +45,32 @@ import { redactResetLink } from "./reset-tokens";
  *    envelopes always carry it).
  *
  * Events handled:
- *   - checkout.session.completed        → is_pro = true  (matched by
- *     customer_details.email, lowercased) and the event's customer /
- *     subscription ids are recorded on the matched row. The grant only counts
- *     when the session payload itself says it completed and was paid AND the
- *     session is a subscription checkout (mode "subscription", or — for older
- *     payloads without a mode field — a session carrying a subscription id;
- *     2026-11-13 finding-4 fix: a one-off payment session never grants). A
- *     grant on an account that already holds a DIFFERENT active subscription
- *     is flagged (2026-11-13 finding-2 fix: hosted payment links cannot
- *     prevent a second charging subscription; the boolean entitlement is
- *     unchanged, the duplicate is logged for a dashboard refund).
- *   - invoice.paid / invoice.payment_succeeded → is_pro = true, same matching
- *     and id-recording as the checkout path, but only for invoices that belong
- *     to a subscription with a `paid` status (the renewal cycle emits these
- *     too, and this is the belt-and-suspenders path when
- *     checkout.session.completed was missed)
+ *   - checkout.session.completed        → is_pro = true, granted THROUGH A
+ *     VERIFIED PURCHASE REFERENCE (D3, 2026-11-19): the session's
+ *     `client_reference_id` must resolve to a live, unexpired, unspent
+ *     reference bound to an account, the session must say `payment_status:
+ *     "paid"` (never `no_payment_required` — a $0 session is not a purchase)
+ *     and be a subscription checkout, and every price the session names must
+ *     be on the price allowlist (prices.ts) with the allowlisted amount and
+ *     currency. The grant lands on the REFERENCE'S account — the payer's
+ *     email plays no part anywhere in this path, and no account is ever
+ *     provisioned from an email (a buyer who never signed in gets no
+ *     automatic Pro; the upgrade flow requires sign-in first). The event's
+ *     customer/subscription ids are recorded on the granted row, so later
+ *     lifecycle events can find the account without an email. A grant on an
+ *     account that already holds a DIFFERENT active subscription is flagged
+ *     (2026-11-13 finding-2 fix: hosted payment links cannot prevent a second
+ *     charging subscription; the boolean entitlement is unchanged, the
+ *     duplicate is logged for a dashboard refund).
+ *   - invoice.paid / invoice.payment_succeeded → is_pro = true, matched by the
+ *     account's STORED `stripe_subscription_id` — never by email — and only
+ *     for invoices with `amount_paid > 0`, a `paid` status, a `usd` currency
+ *     and a line-item price on the allowlist. An invoice whose subscription
+ *     matches no account is recorded and refused: no grant, no provisioning.
+ *     (The renewal cycle emits these; this is the belt-and-suspenders path
+ *     when checkout.session.completed was missed — under D3 the missed-checkout
+ *     recovery only works for subscriptions our records already anchor to an
+ *     account, which is the fail-closed direction.)
  *   - customer.subscription.deleted     → ends THAT subscription's claim
  *     (matched by the stored Stripe customer/subscription id first — a real
  *     deletion event carries no email — falling back to the email when the
@@ -177,38 +186,41 @@ type StripeEventShape = {
  * the endpoint can log WHY nothing was applied — a plain no-op would be
  * indistinguishable from "no account matched" in the logs.
  */
+export type StripeEventNote =
+  | "duplicate"
+  | "stale_grant"
+  | "stale_deletion"
+  | "stale_refund"
+  | "partial_refund"
+  | "unreadable_refund"
+  | "preserved_other_entitlement"
+  | "ambiguous_multi_subscription"
+  | "one_off_payment"
+  | "duplicate_subscription_grant"
+  | "unpaid_session"
+  | "missing_purchase_reference"
+  | "unknown_purchase_reference"
+  | "expired_purchase_reference"
+  | "used_purchase_reference"
+  | "refused_purchase_reference"
+  | "price_not_allowlisted"
+  | "unpaid_invoice"
+  | "non_usd_invoice"
+  | "unmatched_invoice"
+  | "unverifiable_ownership"
+  | "customer_account_conflict";
+
 export type StripeEventResult =
   | {
       ok: true;
       applied: boolean;
       matched: number;
-      note?:
-        | "duplicate"
-        | "stale_grant"
-        | "stale_deletion"
-        | "stale_refund"
-        | "partial_refund"
-        | "unreadable_refund"
-        | "preserved_other_entitlement"
-        | "ambiguous_multi_subscription"
-        | "one_off_payment"
-        | "duplicate_subscription_grant";
-      /** Present only when the grant provisioned a brand-new Pro account. */
-      provisioned?: true;
-      claimEmail?: string;
-      claimLink?: string;
+      note?: StripeEventNote;
       /** Present only on `ambiguous_multi_subscription`: the customer and the
        * distinct active subscription ids the ambiguity is between, for the log. */
       ambiguous?: { customerId: string; subscriptionIds: string[] };
     }
   | { ok: false; reason: string };
-
-/**
- * Sends the claim email for an account the webhook just provisioned. Injected
- * so tests can record sends without any network; the default is the real
- * sender in mail.ts.
- */
-export type ClaimMailer = (args: { to: string; claimLink: string }) => Promise<void>;
 
 /** The event type that ends a subscription. No grant survives it. */
 const DELETION_EVENT_TYPE = "customer.subscription.deleted";
@@ -520,7 +532,6 @@ async function recordStripeEvent(
 export async function applyStripeEvent(
   db: Sql,
   event: unknown,
-  sendClaimEmail: ClaimMailer = sendClaimAccountEmail,
 ): Promise<StripeEventResult> {
   const shape = (event && typeof event === "object" ? event : {}) as StripeEventShape;
   const type = typeof shape.type === "string" ? shape.type : "";
@@ -570,17 +581,17 @@ export async function applyStripeEvent(
   if (type === DELETION_EVENT_TYPE) {
     return applyDeletionEvent(db, object, eventId, created);
   }
-  return applyGrantEvent(db, type, object, eventId, created, sendClaimEmail);
+  return applyGrantEvent(db, type, object, eventId, created);
 }
 
 /**
- * The grant-side Pro update, shared by the account-exists paths and the
- * fall-through after a lost provisioning race. Records the event's ids with
- * `coalesce` so a partial event never wipes what is already stored.
+ * The grant-side Pro update, keyed by the reference's account id — never by an
+ * email (D3). Records the event's ids with `coalesce` so a partial event never
+ * wipes what is already stored.
  */
-async function grantProByEmail(
+async function grantProByAccount(
   db: Sql,
-  email: string,
+  accountId: string,
   customerId: string,
   subscriptionId: string,
 ): Promise<Row[]> {
@@ -589,96 +600,366 @@ async function grantProByEmail(
     set is_pro = true,
         stripe_customer_id = coalesce(${customerId || null}, stripe_customer_id),
         stripe_subscription_id = coalesce(${subscriptionId || null}, stripe_subscription_id)
-    where lower(email) = ${email}
+    where id = ${accountId}
     returning id
   `;
 }
 
 /**
- * The no-account branch of a confirmed payment grant: create the Pro account
- * for the paying email and hand the claim link to the mailer.
- *
- * Containment rules (the webhook never breaks here):
- *   - account creation failed → the event is NOT recorded and the handler
- *     answers 5xx, so Stripe retries the delivery automatically (2026-11-13
- *     billing-safety fix for finding 5: the old contained-200 left a paid
- *     buyer without an account until a human read the logs). The retry is
- *     idempotent — provisioning matches by email (`on conflict do nothing`)
- *     and a redelivery against the now-existing account falls through to the
- *     ordinary grant, so the buyer ends with exactly one account and Pro;
- *   - the account appeared while we worked (a concurrent sign-up, or a
- *     concurrent provisioning of the same event) → grant it through the
- *     ordinary account-exists path, no duplicate row, no second email;
- *   - the claim email failed → loud log with the link, webhook still succeeds:
- *     the account exists and is Pro, and the buyer can always reach it via
- *     forgot-password.
- *
- * Only a fully provisioned outcome records the event: one event, one account,
- * one email — a redelivery is then a plain duplicate.
+ * The accounts (by id) that hold a `purchases` row for the given subscription
+ * id — the durable record of what THIS business sold (owner decision
+ * 2026-11-19: a revocation may only clear a grant we issued, and the
+ * `purchases` table is that record). A subscription id that matches no row is
+ * an event about something we never sold.
  */
-async function provisionOnGrant(
+async function purchasesAccountIds(db: Sql, subscriptionId: string): Promise<Set<string>> {
+  const rows = await db<Row>`
+    select distinct account_id from purchases where stripe_subscription_id = ${subscriptionId}
+  `;
+  return new Set(rows.map((row) => String(row.account_id)));
+}
+
+/**
+ * Record a refused grant: the delivery is acknowledged (200, so Stripe does
+ * not retry forever), the event is on the durable record with its anchors, and
+ * nothing was applied. Every refusal in the grant paths answers through here.
+ */
+async function refuseGrant(
   db: Sql,
-  args: {
-    anchors: EventAnchors;
-    eventId: string;
-    type: string;
-    created: number | null;
-    sendClaimEmail: ClaimMailer;
-  },
+  eventId: string,
+  type: string,
+  anchors: EventAnchors,
+  created: number | null,
+  note: StripeEventNote,
 ): Promise<StripeEventResult> {
-  const { anchors, eventId, type, created, sendClaimEmail } = args;
-
-  let outcome: ProvisionResult;
-  try {
-    outcome = await provisionProAccount(db, {
-      email: anchors.email,
-      customerId: anchors.customerId,
-      subscriptionId: anchors.subscriptionId,
-    });
-  } catch (error) {
-    console.error(
-      `[copyshelf] Stripe webhook could not provision an account for the paying email — the event stays unrecorded and the endpoint answers 5xx so Stripe retries the delivery automatically.`,
-      error,
-    );
-    return {
-      ok: false,
-      reason:
-        "account provisioning failed; the event was not recorded — Stripe will retry the delivery",
-    };
-  }
-
-  if (!outcome.created) {
-    const granted = await grantProByEmail(db, anchors.email, anchors.customerId, anchors.subscriptionId);
-    if (granted.length > 0) await recordStripeEvent(db, eventId, type, anchors, created);
-    return { ok: true, applied: true, matched: granted.length };
-  }
-
-  try {
-    await sendClaimEmail({ to: anchors.email, claimLink: outcome.claimLink });
-  } catch (error) {
-    console.error(
-      `[copyshelf] Stripe webhook provisioned ${anchors.email} as Pro but the claim email was NOT sent — the account exists and is Pro regardless; the buyer can also reach it via forgot-password.`,
-      error,
-    );
-    console.log(`[copyshelf] claim link (delivery pending): ${redactResetLink(outcome.claimLink)}`);
-  }
-
   await recordStripeEvent(db, eventId, type, anchors, created);
+  return { ok: true, applied: false, matched: 0, note };
+}
+
+/**
+ * Every price id named on a checkout session payload, from anywhere a price
+ * can appear: `line_items.data[].price` (string id or {id} object) and the
+ * legacy `display_items` array. An EMPTY list means the payload names no price
+ * at all — with no price named, the allowlist cannot verify the purchase and
+ * the grant is refused (fail closed).
+ */
+function checkoutPriceIds(object: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  for (const key of ["line_items", "display_items"]) {
+    const container = object[key] as { data?: unknown } | undefined;
+    const data = container && typeof container === "object" ? container.data : undefined;
+    if (!Array.isArray(data)) continue;
+    for (const item of data) {
+      if (!item || typeof item !== "object") continue;
+      collectPriceId(item as Record<string, unknown>, ids);
+    }
+  }
+  return ids;
+}
+
+/** Every price id named on an invoice's line items, or [] when none. */
+function invoicePriceIds(object: Record<string, unknown>): string[] {
+  const ids: string[] = [];
+  for (const line of invoiceLineItems(object)) collectPriceId(line, ids);
+  return ids;
+}
+
+function collectPriceId(item: Record<string, unknown>, ids: string[]): void {
+  const price = item.price;
+  if (typeof price === "string" && price.trim()) {
+    ids.push(price.trim());
+    return;
+  }
+  if (price && typeof price === "object") {
+    const id = (price as { id?: unknown }).id;
+    if (typeof id === "string" && id.trim()) ids.push(id.trim());
+  }
+  const priceId = item.price_id;
+  if (typeof priceId === "string" && priceId.trim()) ids.push(priceId.trim());
+}
+
+/** The session's `amount_total` in minor units, or null when absent/unreadable. */
+function sessionAmountTotal(object: Record<string, unknown>): number | null {
+  const amount = object.amount_total;
+  return typeof amount === "number" && Number.isFinite(amount) ? amount : null;
+}
+
+/** The event's `usd`-style currency string (lower-cased), or "" when absent. */
+function eventCurrency(object: Record<string, unknown>): string {
+  const currency = object.currency;
+  return typeof currency === "string" ? currency.trim().toLowerCase() : "";
+}
+
+/**
+ * The checkout grant path (D3): the account comes from the session's verified
+ * purchase reference, never from the payer's email, and no account is ever
+ * created here — the upgrade flow requires sign-in first, so a confirmed
+ * payment without a reference is refused and logged, not provisioned.
+ *
+ * Order of the gates, all fail-closed:
+ *   1. the session says `complete` and `payment_status: "paid"` — never
+ *      `no_payment_required` (a $0 session is not a purchase; D2's rule lives
+ *      here too), and an absent payment status cannot prove money moved;
+ *   2. it is a subscription checkout with a subscription id to anchor renewals
+ *      and revocations (finding 4's rule, now strict — an unanchorable grant
+ *      is worse than none);
+ *   3. `client_reference_id` resolves to a live, unexpired, unspent reference
+ *      bound to an account (absent/unknown/expired/used → record, refuse);
+ *   4. every price the session names is on the allowlist, with the allowlisted
+ *      amount and currency (an unconfigured/placeholder allowlist refuses
+ *      EVERY grant — the brief's rule that must not be broken);
+ *   5. the ordering guard (a recorded revocation not older than this event
+ *      blocks it), the duplicate-subscription detection (finding 2), then the
+ *      grant on the reference's account, the single-use claim of the
+ *      reference, the `purchases` row and the event record.
+ */
+async function applyCheckoutGrant(
+  db: Sql,
+  object: Record<string, unknown>,
+  eventId: string,
+  created: number | null,
+): Promise<StripeEventResult> {
+  const type = "checkout.session.completed";
+  const sessionStatus = typeof object.status === "string" ? object.status : "";
+  const paymentStatus = typeof object.payment_status === "string" ? object.payment_status : "";
+  if (sessionStatus && sessionStatus !== "complete") {
+    return { ok: true, applied: false, matched: 0 };
+  }
+  if (paymentStatus !== "paid") {
+    // Refused on `no_payment_required` (100%-off coupon / trial — nothing was
+    // owed, so nothing was bought) and on any absent or unreadable status.
+    return refuseGrant(db, eventId, type, checkoutAnchors(object, ""), created, "unpaid_session");
+  }
+  const sessionMode = typeof object.mode === "string" ? object.mode : "";
+  const checkoutSubscriptionId = eventSubscriptionId(type, object);
+  if ((sessionMode && sessionMode !== "subscription") || !checkoutSubscriptionId) {
+    return refuseGrant(db, eventId, type, checkoutAnchors(object, ""), created, "one_off_payment");
+  }
+
+  const anchors = checkoutAnchors(object, checkoutSubscriptionId);
+
+  // The reference: the only account this grant can touch.
+  const rawReference = typeof object.client_reference_id === "string" ? object.client_reference_id.trim() : "";
+  if (!rawReference) {
+    return refuseGrant(db, eventId, type, anchors, created, "missing_purchase_reference");
+  }
+  const reference = await findSpendableReference(db, rawReference);
+  if (reference.state !== "ok") {
+    const note =
+      reference.state === "expired"
+        ? "expired_purchase_reference"
+        : reference.state === "used"
+          ? "used_purchase_reference"
+          : reference.state === "refused"
+            ? "refused_purchase_reference"
+            : "unknown_purchase_reference";
+    return refuseGrant(db, eventId, type, anchors, created, note);
+  }
+  const { id: referenceId, accountId } = reference;
+
+  // The payment's own identity must agree with the reference. When the
+  // session's Stripe customer id is already stored on a DIFFERENT account,
+  // the payment cannot be attributed to one account with confidence — grant
+  // nobody (owner decision 2026-11-19: a Pro entitlement may not ride on an
+  // identity two accounts both claim). Recorded for investigation; the
+  // reference stays spendable, because the account that requested it did
+  // nothing wrong — only this payment is unattributable.
+  if (anchors.customerId) {
+    const holder = await db<Row>`
+      select id, email, stripe_subscription_id from users where stripe_customer_id = ${anchors.customerId}
+    `;
+    if (holder.some((row) => String(row.id) !== accountId)) {
+      return refuseGrant(db, eventId, type, anchors, created, "customer_account_conflict");
+    }
+  }
+
+  if (await grantIsStale(db, anchors, created)) {
+    // A recorded revocation ends this payment's claim; the reference stays
+    // spendable for a genuinely later purchase (its own event is on record).
+    return refuseGrant(db, eventId, type, anchors, created, "stale_grant");
+  }
+
+  // The allowlist: the business-isolation fix. Unknown price, missing amount,
+  // wrong currency or an unconfigured allowlist refuses the grant and burns
+  // the reference — one checkout attempt is one reference.
+  const priceCheck = verifyAllowlistedPurchase({
+    priceIds: checkoutPriceIds(object),
+    amount: sessionAmountTotal(object),
+    currency: eventCurrency(object),
+  });
+  if (!priceCheck.ok) {
+    await markReferenceRefused(db, referenceId);
+    console.error(
+      `[copyshelf] Stripe webhook REFUSED a checkout grant: ${priceCheck.reason}. ` +
+        `Only the allowlisted CopyShelf Pro prices grant Pro — nothing was applied.`,
+    );
+    return refuseGrant(db, eventId, type, anchors, created, "price_not_allowlisted");
+  }
+
+  const duplicateSubscription = await hasOtherActiveGrant(db, anchors, checkoutSubscriptionId);
+  const granted = await grantProByAccount(db, accountId, anchors.customerId, checkoutSubscriptionId);
+  if (granted.length === 0) {
+    // The account vanished between the lookup and the grant (deleted
+    // mid-flight). Fail closed: no grant, the reference is burned, recorded.
+    await markReferenceRefused(db, referenceId);
+    return refuseGrant(db, eventId, type, anchors, created, "unknown_purchase_reference");
+  }
+
+  // The single-use claim. A lost race means a DIFFERENT event already spent
+  // this reference: the buyer paid twice through one link — both grants land
+  // on the same account (the boolean is idempotent), each payment keeps its
+  // own purchases row, and the caller logs the duplicate loudly for a refund.
+  const claimed = await claimReference(db, referenceId, String(object.id ?? ""), created !== null ? created * 1000 : Date.now());
+  if (!claimed) {
+    console.error(
+      `[copyshelf] Stripe webhook granted Pro through a purchase reference that a SECOND payment also charged — refund the duplicate subscription in the Stripe dashboard (the refund handling preserves the surviving subscription).`,
+    );
+  }
+
+  await insertPurchase(db, {
+    accountId,
+    eventId,
+    customerId: anchors.customerId,
+    subscriptionId: checkoutSubscriptionId,
+    invoiceId: "",
+    productId: priceCheck.entry.product,
+    priceId: priceCheck.priceId,
+    amountPaid: priceCheck.entry.amount,
+    currency: priceCheck.entry.currency,
+    kind: "first_payment",
+    createdSeconds: created,
+  });
+  await recordStripeEvent(db, eventId, type, anchors, created);
+  return duplicateSubscription
+    ? { ok: true, applied: true, matched: granted.length, note: "duplicate_subscription_grant" }
+    : { ok: true, applied: true, matched: granted.length };
+}
+
+/** The checkout event's anchors — Stripe's own ids and, as log metadata only,
+ * the session's email. No grant ever matches on the email. */
+function checkoutAnchors(object: Record<string, unknown>, subscriptionId: string): EventAnchors {
   return {
-    ok: true,
-    applied: true,
-    matched: 1,
-    provisioned: true,
-    claimEmail: anchors.email,
-    claimLink: outcome.claimLink,
+    customerId: eventCustomerId(object),
+    subscriptionId,
+    email: eventEmail(object),
   };
 }
 
 /**
- * The grant paths (checkout + subscription invoices). Guards first, then the
- * same flag-and-record updates as before. A grant that matches no account
- * provisions one (provisionOnGrant above) — that branch is what turns a
- * confirmed payment into a usable account for a buyer who never signed up.
+ * The invoice grant path (D3): the account comes from the STORED
+ * `stripe_subscription_id`, never from an email, and every invoice must prove
+ * money moved (`amount_paid > 0`, status `paid`, `usd`) and name only
+ * allowlisted prices. No account is provisioned here: an invoice whose
+ * subscription anchors to no account is recorded and refused.
+ */
+async function applyInvoiceGrant(
+  db: Sql,
+  type: string,
+  object: Record<string, unknown>,
+  eventId: string,
+  created: number | null,
+): Promise<StripeEventResult> {
+  const invoiceSubscription = invoiceSubscriptionId(object);
+  if (!invoiceSubscription) {
+    // One-off invoices are not purchases of CopyShelf Pro.
+    return { ok: true, applied: false, matched: 0 };
+  }
+  const anchors: EventAnchors = {
+    customerId: eventCustomerId(object),
+    subscriptionId: invoiceSubscription,
+    email: invoiceBillingEmail(object),
+  };
+  const invoiceStatus = typeof object.status === "string" ? object.status : "";
+  if (invoiceStatus !== "paid") {
+    // Strict (design step 9): an absent status cannot prove the invoice was
+    // paid, and anything other than `paid` is not money in the door.
+    return refuseGrant(db, eventId, type, anchors, created, "unpaid_invoice");
+  }
+  const amountPaid =
+    typeof object.amount_paid === "number" && Number.isFinite(object.amount_paid)
+      ? object.amount_paid
+      : null;
+  if (amountPaid === null || amountPaid <= 0) {
+    return refuseGrant(db, eventId, type, anchors, created, "unpaid_invoice");
+  }
+  if (eventCurrency(object) !== "usd") {
+    return refuseGrant(db, eventId, type, anchors, created, "non_usd_invoice");
+  }
+  const priceCheck = verifyAllowlistedPurchase({
+    priceIds: invoicePriceIds(object),
+    amount: amountPaid,
+    currency: eventCurrency(object),
+  });
+  if (!priceCheck.ok) {
+    console.error(
+      `[copyshelf] Stripe webhook REFUSED an invoice grant: ${priceCheck.reason}. ` +
+        `Only the allowlisted CopyShelf Pro prices grant Pro — nothing was applied.`,
+    );
+    return refuseGrant(db, eventId, type, anchors, created, "price_not_allowlisted");
+  }
+
+  if (await grantIsStale(db, anchors, created)) {
+    return refuseGrant(db, eventId, type, anchors, created, "stale_grant");
+  }
+
+  // Match the account by the stored subscription id — never by email.
+  const candidates = await db<Row>`
+    select id from users where stripe_subscription_id = ${invoiceSubscription}
+  `;
+  let accountId = candidates[0] ? String(candidates[0].id) : null;
+  if (!accountId) {
+    // The stored id was retired (a later subscription replaced it, or deleting
+    // the stored subscription retired it) — but the subscription itself may
+    // still be live and paying. D3's own purchases record is the ownership
+    // proof: the subscription was bought through this account's verified
+    // reference, so its renewal re-grants the SAME account. Still never an
+    // email; a subscription the account never bought matches nothing.
+    const owned = await db<Row>`
+      select account_id from purchases
+        where stripe_subscription_id = ${invoiceSubscription}
+        order by created_at desc
+        limit 1
+    `;
+    accountId = owned[0] ? String(owned[0].account_id) : null;
+  }
+  if (!accountId) {
+    // A subscription our records do not anchor to an account: refused, loudly.
+    console.error(
+      `[copyshelf] Stripe webhook recorded a PAID invoice for subscription ${invoiceSubscription} but NO account holds that subscription id — nothing was granted. If this is a real CopyShelf customer, their account is missing its Stripe subscription id.`,
+    );
+    return refuseGrant(db, eventId, type, anchors, created, "unmatched_invoice");
+  }
+
+  // Same duplicate-subscription detection as the checkout path (finding 2):
+  // a renewal invoice never triggers it (it names the subscription it renews),
+  // but a missed-checkout invoice for a SECOND subscription does.
+  const duplicateInvoiceSubscription = await hasOtherActiveGrant(db, anchors, invoiceSubscription);
+  const granted = await grantProByAccount(db, accountId, anchors.customerId, invoiceSubscription);
+  await insertPurchase(db, {
+    accountId,
+    eventId,
+    customerId: anchors.customerId,
+    subscriptionId: invoiceSubscription,
+    invoiceId: typeof object.id === "string" ? object.id : "",
+    productId: priceCheck.entry.product,
+    priceId: priceCheck.priceId,
+    amountPaid,
+    currency: eventCurrency(object),
+    kind: "renewal",
+    createdSeconds: created,
+  });
+  await recordStripeEvent(db, eventId, type, anchors, created);
+  return duplicateInvoiceSubscription
+    ? { ok: true, applied: true, matched: granted.length, note: "duplicate_subscription_grant" }
+    : { ok: true, applied: true, matched: granted.length };
+}
+
+/**
+ * The grant paths (checkout + subscription invoices), split per event type.
+ * Guards first, then the flag-and-record updates — but since D3 the account
+ * is picked by a verified purchase reference (checkout) or the stored
+ * subscription id (invoices), never by an email, and a gap matches nothing:
+ * refusing is the design, not a bug to provision around.
  */
 async function applyGrantEvent(
   db: Sql,
@@ -686,107 +967,11 @@ async function applyGrantEvent(
   object: Record<string, unknown>,
   eventId: string,
   created: number | null,
-  sendClaimEmail: ClaimMailer,
 ): Promise<StripeEventResult> {
   if (type === "checkout.session.completed") {
-    // Only a completed, paid session buys Pro. The fields are absent on some
-    // older payloads, so absence counts as valid (real events carry both).
-    const sessionStatus = typeof object.status === "string" ? object.status : "";
-    const paymentStatus = typeof object.payment_status === "string" ? object.payment_status : "";
-    if (
-      (sessionStatus && sessionStatus !== "complete") ||
-      (paymentStatus && paymentStatus !== "paid" && paymentStatus !== "no_payment_required")
-    ) {
-      return { ok: true, applied: false, matched: 0 };
-    }
-    // 2026-11-13 billing-safety fix (finding 4): only a SUBSCRIPTION checkout
-    // grants Pro. A session whose payload declares any other mode (a one-off
-    // payment) is never an entitlement — it would have no renewal invoice and
-    // so no future revocation signal. For payloads old enough to omit `mode`,
-    // the subscription id on the session is the classifier; a session with
-    // neither a mode nor a subscription id cannot be pinned to a subscription
-    // and grants nothing. Rejected sessions are still acknowledged (200) so
-    // Stripe does not retry them forever.
-    const sessionMode = typeof object.mode === "string" ? object.mode : "";
-    const checkoutSubscriptionId = eventSubscriptionId(type, object);
-    if ((sessionMode && sessionMode !== "subscription") || (!sessionMode && !checkoutSubscriptionId)) {
-      return { ok: true, applied: false, matched: 0, note: "one_off_payment" };
-    }
-    const email = eventEmail(object);
-    if (!isValidEmail(email)) {
-      // Nothing to match against — acknowledge so Stripe does not retry forever.
-      return { ok: true, applied: false, matched: 0 };
-    }
-    const anchors: EventAnchors = {
-      customerId: eventCustomerId(object),
-      subscriptionId: checkoutSubscriptionId,
-      email,
-    };
-    if (await grantIsStale(db, anchors, created)) {
-      await recordStripeEvent(db, eventId, type, anchors, created);
-      return { ok: true, applied: false, matched: 0, note: "stale_grant" };
-    }
-    // 2026-11-13 billing-safety fix (finding 2): detect a SECOND concurrent
-    // subscription on the same account. Stripe's hosted payment links create a
-    // new charging subscription on every completion and cannot enforce
-    // uniqueness — by the time this event arrives the money is already being
-    // charged, so refusing the grant would strand a paying customer. The
-    // entitlement stays the one boolean; the duplicate is flagged (the caller
-    // logs it loudly) so it can be refunded in Stripe's dashboard while the
-    // refund handling preserves the surviving subscription.
-    const duplicateSubscription = await hasOtherActiveGrant(db, anchors, checkoutSubscriptionId);
-    const rows = await grantProByEmail(db, anchors.email, anchors.customerId, checkoutSubscriptionId);
-    if (rows.length === 0) {
-      // Nobody to grant: pay first, sign up later — provision the account.
-      return provisionOnGrant(db, { anchors, eventId, type, created, sendClaimEmail });
-    }
-    await recordStripeEvent(db, eventId, type, anchors, created);
-    return duplicateSubscription
-      ? { ok: true, applied: true, matched: rows.length, note: "duplicate_subscription_grant" }
-      : { ok: true, applied: true, matched: rows.length };
+    return applyCheckoutGrant(db, object, eventId, created);
   }
-
-  // A paid invoice only means Pro when it belongs to a subscription: the
-  // monthly renewal cycle emits these (and a resent or missed-checkout
-  // delivery arrives this way too). One-off invoices are not purchases of
-  // CopyShelf Pro and match nothing.
-  const invoiceSubscription = invoiceSubscriptionId(object);
-  if (!invoiceSubscription) {
-    return { ok: true, applied: false, matched: 0 };
-  }
-  // Same payload-status rule as the checkout: the invoice must say it is paid.
-  const invoiceStatus = typeof object.status === "string" ? object.status : "";
-  if (invoiceStatus && invoiceStatus !== "paid") {
-    return { ok: true, applied: false, matched: 0 };
-  }
-  const invoiceEmail = invoiceBillingEmail(object);
-  if (!isValidEmail(invoiceEmail)) {
-    // Nothing to match against — acknowledge so Stripe does not retry forever.
-    return { ok: true, applied: false, matched: 0 };
-  }
-  const anchors: EventAnchors = {
-    customerId: eventCustomerId(object),
-    subscriptionId: invoiceSubscription,
-    email: invoiceEmail,
-  };
-  if (await grantIsStale(db, anchors, created)) {
-    await recordStripeEvent(db, eventId, type, anchors, created);
-    return { ok: true, applied: false, matched: 0, note: "stale_grant" };
-  }
-  // Same duplicate-subscription detection as the checkout path (finding 2):
-  // a renewal invoice never triggers it (it names the subscription it renews),
-  // but a missed-checkout invoice for a SECOND subscription does.
-  const duplicateInvoiceSubscription = await hasOtherActiveGrant(db, anchors, invoiceSubscription);
-  const rows = await grantProByEmail(db, anchors.email, anchors.customerId, invoiceSubscription);
-  if (rows.length === 0) {
-    // Same no-account branch as the checkout path: a missed checkout event
-    // must not cost the buyer their Pro, either.
-    return provisionOnGrant(db, { anchors, eventId, type, created, sendClaimEmail });
-  }
-  await recordStripeEvent(db, eventId, type, anchors, created);
-  return duplicateInvoiceSubscription
-    ? { ok: true, applied: true, matched: rows.length, note: "duplicate_subscription_grant" }
-    : { ok: true, applied: true, matched: rows.length };
+  return applyInvoiceGrant(db, type, object, eventId, created);
 }
 
 /**
@@ -1051,10 +1236,15 @@ async function applyRefundEvent(
     }
   }
 
-  // Matching: stored customer id first, then stored subscription id, then the
-  // billing email. Candidates are read (not updated) so the preservation rule
-  // below can filter them; the update itself only ever sets the same flag the
-  // deletion path sets, so a concurrent change loses nothing that matters.
+  // Matching: stored customer id first, then stored subscription id. The
+  // legacy third tier — a match on the billing email — is GONE (owner decision
+  // 2026-11-19: no entitlement may change on an email alone). An event that
+  // carries neither id falls through to the no-match refusal below, recorded
+  // with `unverifiable_ownership` so it can be investigated; it must not
+  // silently do nothing and it must not guess. Candidates are read (not
+  // updated) so the preservation rule below can filter them; the update itself
+  // only ever sets the same flag the deletion path sets, so a concurrent
+  // change loses nothing that matters.
   let candidates: Row[] = [];
   if (customerId) {
     candidates = await db<Row>`
@@ -1064,11 +1254,6 @@ async function applyRefundEvent(
   if (candidates.length === 0 && subscriptionId) {
     candidates = await db<Row>`
       select id, email, stripe_subscription_id from users where stripe_subscription_id = ${subscriptionId}
-    `;
-  }
-  if (candidates.length === 0 && isValidEmail(email)) {
-    candidates = await db<Row>`
-      select id, email, stripe_subscription_id from users where lower(email) = ${email}
     `;
   }
 
@@ -1097,6 +1282,21 @@ async function applyRefundEvent(
         return !(subscriptionId && stored && stored !== subscriptionId);
       });
 
+  // Revocation identity (owner decision 2026-11-19): a refund may only clear a
+  // grant THIS business issued, and the `purchases` table is that record. When
+  // the payload names a subscription, every account the update would touch
+  // must hold a purchase row for it — otherwise this is an event about
+  // something we never sold (a foreign business's charge on the shared Stripe
+  // account, or an id our records never issued). Record it for investigation,
+  // change nothing; fail toward the paying customer.
+  if (subscriptionId && toClear.length > 0) {
+    const owned = await purchasesAccountIds(db, subscriptionId);
+    if (toClear.some((account) => !owned.has(String(account.id)))) {
+      await recordStripeEvent(db, eventId, REFUND_EVENT_TYPE, withMatchedEmail(anchors, candidates), created);
+      return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
+    }
+  }
+
   for (const account of toClear) {
     await db<Row>`update users set is_pro = false where id = ${account.id}`;
   }
@@ -1109,10 +1309,11 @@ async function applyRefundEvent(
   if (candidates.length > 0) {
     return { ok: true, applied: false, matched: 0, note: "preserved_other_entitlement" };
   }
-  // No account exists for the refunded charge (requirement: record + log,
-  // never break the webhook). Still recorded: the ids are durable ordering
-  // state, and the caller logs the gap loudly.
-  return { ok: true, applied: false, matched: 0 };
+  // No verified identifier tied this refund to an account (requirement:
+  // record + log, never break the webhook). The ids are durable ordering
+  // state, and the caller logs the gap loudly — with an investigation note,
+  // since the legacy email tier that used to rescue such an event is gone.
+  return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
 }
 
 /**
@@ -1168,6 +1369,31 @@ async function applyDeletionEvent(
   // the paying customer keeps Pro through the surviving subscription, and the
   // fail-safe direction stays toward them.
   const otherActive = named ? await hasOtherActiveGrant(db, anchors, subscriptionId) : false;
+
+  // Revocation identity (owner decision 2026-11-19): a deletion may only clear
+  // a grant THIS business issued, and the `purchases` table is that record.
+  // When the payload names a subscription, every account the updates below
+  // would touch must hold a purchase row for it — otherwise this is an event
+  // about something we never sold (a foreign business's subscription on the
+  // shared Stripe account, or an id our records never issued). Record it for
+  // investigation, change nothing. The candidate set mirrors the update order
+  // (customer id first, then subscription id) so the gate covers exactly the
+  // rows the updates see.
+  if (named) {
+    let touched = customerId
+      ? await db<Row>`select id from users where stripe_customer_id = ${customerId}`
+      : [];
+    if (touched.length === 0) {
+      touched = await db<Row>`select id from users where stripe_subscription_id = ${subscriptionId}`;
+    }
+    if (touched.length > 0) {
+      const owned = await purchasesAccountIds(db, subscriptionId);
+      if (touched.some((row) => !owned.has(String(row.id)))) {
+        await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, touched), created);
+        return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
+      }
+    }
+  }
 
   // Ids first: the deletion event usually has no email to fall back on.
   if (customerId) {
@@ -1230,49 +1456,14 @@ async function applyDeletionEvent(
       };
     }
   }
-  // Fallback: the legacy path, when the event happens to carry an email.
-  if (!isValidEmail(email)) {
-    // Nothing to match against — acknowledge so Stripe does not retry forever.
-    // Still recorded: the ids are durable ordering state even with no account.
-    await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
-    return {
-      ok: true,
-      applied: false,
-      matched: 0,
-      ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
-    };
-  }
-  const rows = otherActive
-    ? await db<Row>`
-      update users
-         set stripe_subscription_id = case
-           when ${subscriptionId || null}::text is not null
-             and stripe_subscription_id = ${subscriptionId || null}::text
-           then null
-           else stripe_subscription_id
-         end
-       where lower(email) = ${email}
-       returning id, email
-    `
-    : await db<Row>`
-      update users
-         set is_pro = false,
-             stripe_subscription_id = case
-               when ${subscriptionId || null}::text is null
-                 or stripe_subscription_id = ${subscriptionId || null}::text
-               then null
-               else stripe_subscription_id
-             end
-       where lower(email) = ${email}
-       returning id, email
-    `;
-  await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, rows), created);
-  return {
-    ok: true,
-    applied: rows.length > 0,
-    matched: rows.length,
-    ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
-  };
+  // No verified identifier tied this deletion to an account. The legacy email
+  // fallback is GONE (owner decision 2026-11-19: no entitlement may change on
+  // an email alone — the account's email is not a verified Stripe identifier,
+  // and on a shared Stripe account it can name another business's customer).
+  // Acknowledge so Stripe does not retry forever, record with an investigation
+  // note, change nothing.
+  await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
+  return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
 }
 
 /** The event's email, or the email of the account the event matched. */
@@ -1443,6 +1634,46 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
       console.error(
         `[copyshelf] Stripe webhook recorded a checkout session that is NOT a subscription purchase (payment/one-off mode, or no subscription id) — Pro was NOT granted. If real money arrived on this session, refund or convert it in the Stripe dashboard; only subscription-mode checkouts are CopyShelf Pro.`,
       );
+    } else if (result.ok && result.note === "unpaid_session") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a checkout session that does not say payment_status "paid" (no_payment_required, unpaid or unreadable) — nothing was owed or proven, so Pro was NOT granted. If real money arrived on this session, refund it in the Stripe dashboard.`,
+      );
+    } else if (result.ok && result.note === "missing_purchase_reference") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a PAID subscription checkout with NO purchase reference (no client_reference_id) — nothing was granted. The upgrade flow issues a reference to the signed-in account; a payment that bypassed it needs a manual entitlement decision.`,
+      );
+    } else if (result.ok && result.note === "unknown_purchase_reference") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a PAID subscription checkout whose purchase reference matches nothing on record — nothing was granted, nothing was provisioned. The reference is bound to the account that requested it; a tampered or foreign token grants nobody.`,
+      );
+    } else if (result.ok && result.note === "expired_purchase_reference") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a PAID subscription checkout whose purchase reference EXPIRED (24h) before completion — nothing was granted. If the buyer really paid, issue a fresh reference and reconcile manually.`,
+      );
+    } else if (result.ok && result.note === "used_purchase_reference") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a PAID subscription checkout whose purchase reference was ALREADY spent — a second payment rode one reference. Nothing was granted twice; refund the duplicate charge in the Stripe dashboard.`,
+      );
+    } else if (result.ok && result.note === "refused_purchase_reference") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a PAID subscription checkout whose purchase reference was already REFUSED — nothing was granted. If the buyer really paid, issue a fresh reference and reconcile manually.`,
+      );
+    } else if (result.ok && result.note === "price_not_allowlisted") {
+      console.error(
+        `[copyshelf] Stripe webhook REFUSED a grant because the payment named a price, amount or currency outside the CopyShelf Pro allowlist (or the allowlist is unconfigured) — nothing was applied, the event is on record. Another business's events must stay inert; if this IS a CopyShelf sale, fix the allowlist (prices.ts) before reconciling.`,
+      );
+    } else if (result.ok && result.note === "unpaid_invoice") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded an invoice that is not a proven paid sale (status not "paid", or amount_paid missing/zero) — nothing was granted.`,
+      );
+    } else if (result.ok && result.note === "non_usd_invoice") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded an invoice in a currency other than usd — nothing was granted. CopyShelf Pro is sold in usd only.`,
+      );
+    } else if (result.ok && result.note === "unmatched_invoice") {
+      console.error(
+        `[copyshelf] Stripe webhook recorded a PAID invoice for a subscription NO account holds — nothing was granted (no email matching under D3). If this is a real customer, their account is missing the subscription id.`,
+      );
     } else if (result.ok && result.note === "duplicate_subscription_grant") {
       console.error(
         `[copyshelf] Stripe webhook granted Pro for a checkout on an account that ALREADY holds an active subscription — this payment started a SECOND charging subscription (hosted payment links cannot prevent this). The entitlement is one boolean, so the buyer is not double-entitled: refund the duplicate subscription in the Stripe dashboard (the refund handling preserves the surviving subscription) and point the buyer at the surviving plan.`,
@@ -1451,10 +1682,6 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
       const ids = result.ambiguous?.subscriptionIds ?? [];
       console.error(
         `[copyshelf] Stripe webhook recorded a FULL refund that cannot be matched to ONE subscription: the charge carries no subscription id and our records show ${String(ids.length)} active subscriptions for customer ${result.ambiguous?.customerId || "(no customer id on the charge)"}: ${ids.join(", ") || "(none on record)"}. Pro is PRESERVED (fail-safe toward the paying customer) — if the refund did end a specific subscription, revoke that subscription explicitly and it will be matched by id.`,
-      );
-    } else if (result.ok && result.provisioned) {
-      console.log(
-        `[copyshelf] Stripe webhook provisioned a new Pro account for ${result.claimEmail ?? "(paying email)"} — no account existed for the confirmed payment; a single-use claim email (24h) was sent.`,
       );
     } else if (result.applied) {
       console.log(
