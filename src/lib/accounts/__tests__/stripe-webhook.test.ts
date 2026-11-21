@@ -8,7 +8,7 @@ import {
   applyStripeEvent,
   verifyStripeSignature,
 } from "../stripe-webhook";
-import { issuePurchaseReference } from "../purchases";
+import { issuePurchaseReference, insertPurchase } from "../purchases";
 import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
 
 /**
@@ -25,9 +25,10 @@ import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
  * amount and currency. invoice.paid / invoice.payment_succeeded grant only
  * through the account's STORED subscription id (never by email) with
  * `amount_paid > 0` and an allowlisted line-item price. customer.subscription
- * .deleted and charge.refunded still match by the stored ids first, with the
- * billing email as the last-resort fallback — revocations keep that fallback;
- * grants do not.
+ * .deleted and charge.refunded match by the stored Stripe ids only (owner
+ * decision 2026-11-19: no entitlement may change on an email alone) — a
+ * revocation whose subscription no `purchases` row proves this business sold
+ * is recorded with `unverifiable_ownership` and changes nothing.
  *
  * The "durable event log" suite covers the audit's stale-event re-grant bug:
  * every processed event is persisted in stripe_events with Stripe's `created`
@@ -181,6 +182,31 @@ function seededAccount(overrides: Record<string, unknown> = {}): string {
   return String(row.id);
 }
 
+/**
+ * Record that THIS business sold the given subscription to the seeded account
+ * (revocation identity, 2026-11-19): the `purchases` row is the ownership
+ * proof the deletion and refund gates read, standing in for the checkout that
+ * would have produced it. Fixture setup only — it writes through the
+ * production `insertPurchase` and touches no account row.
+ */
+async function soldSubscription(subscriptionId: string, customerId = "cus_reg_1"): Promise<void> {
+  const account = fake.users[0];
+  if (!account) throw new Error("seed the account before recording the purchase");
+  await insertPurchase(fake.sql, {
+    accountId: String(account.id),
+    eventId: `evt_sold_${subscriptionId}_${fake.purchases.length}`,
+    customerId,
+    subscriptionId,
+    invoiceId: "",
+    productId: "prod_test_pro",
+    priceId: "price_test_monthly",
+    amountPaid: 1200,
+    currency: "usd",
+    kind: "first_payment",
+    createdSeconds: T0 - 100,
+  });
+}
+
 describe("applying events", () => {
   test("checkout.session.completed grants the REFERENCE'S account and records the Stripe ids", async () => {
     const accountId = seededAccount();
@@ -257,6 +283,7 @@ describe("applying events", () => {
       stripe_customer_id: "cus_test_123",
       stripe_subscription_id: "sub_test_456",
     });
+    await soldSubscription("sub_test_456", "cus_test_123");
 
     const result = await applyStripeEvent(fake.sql, JSON.parse(SUBSCRIPTION_DELETED_BY_ID));
     expect(result.ok).toBe(true);
@@ -270,6 +297,7 @@ describe("applying events", () => {
       is_pro: true,
       stripe_customer_id: "cus_test_123",
     });
+    await soldSubscription("sub_test_456", "cus_test_123");
 
     const result = await applyStripeEvent(fake.sql, JSON.parse(SUBSCRIPTION_DELETED_BY_ID));
     expect(result.ok).toBe(true);
@@ -281,6 +309,7 @@ describe("applying events", () => {
 
   test("customer.subscription.deleted falls back to the subscription id when the customer id matches nobody", async () => {
     seededAccount({ is_pro: true, stripe_subscription_id: "sub_test_456" });
+    await soldSubscription("sub_test_456", "cus_test_123");
     const event = {
       type: "customer.subscription.deleted",
       data: { object: { object: "subscription", id: "sub_test_456", customer: "cus_nobody" } },
@@ -665,6 +694,7 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
       stripe_customer_id: "cus_reg_1",
       stripe_subscription_id: "sub_reg_1",
     });
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(fake.sql, deletionEvent("evt_del_first", T0 + 100));
     expect(fake.users[0]?.is_pro).toBe(false);
     // The dead subscription id is cleared with the flag, so it cannot anchor
@@ -686,6 +716,7 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
       stripe_customer_id: "cus_reg_1",
       stripe_subscription_id: "sub_reg_1",
     });
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0 + 100));
     expect(fake.users[0]?.is_pro).toBe(false);
 
@@ -703,6 +734,7 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
       stripe_customer_id: "cus_reg_1",
       stripe_subscription_id: "sub_reg_1",
     });
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0));
 
     const tie = await applyStripeEvent(fake.sql, checkoutEvent("evt_tie", T0, {}, token));
@@ -717,6 +749,7 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
       stripe_customer_id: "cus_reg_1",
       stripe_subscription_id: "sub_reg_1",
     });
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0 + 100));
     expect(fake.users[0]?.is_pro).toBe(false);
 
@@ -738,7 +771,7 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
     expect(fake.users[0]?.is_pro).toBe(false);
   });
 
-  test("an older checkout event cannot re-grant after a deletion matched only by email", async () => {
+  test("an older checkout event cannot re-grant after the deletion that ended the subscription", async () => {
     const accountId = seededAccount();
     // Both references issued before the first grant (the issuer refuses a Pro
     // account): the stale event is a genuinely different purchase attempt.
@@ -746,11 +779,12 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
     const staleToken = await issuedToken(accountId);
     await applyStripeEvent(fake.sql, checkoutEvent("evt_check", T0, {}, token));
     expect(fake.users[0]?.is_pro).toBe(true);
+    // 2026-11-19 revocation identity: the deletion is applied through its
+    // VERIFIED Stripe ids (the grant recorded the purchase) — the email on
+    // the payload stays only as a log anchor, never as the matcher.
     await applyStripeEvent(
       fake.sql,
       deletionEvent("evt_del_no_ids", T0 + 100, {
-        id: "",
-        customer: "",
         customer_email: "merchant@example.com",
       }),
     );
@@ -791,6 +825,7 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
       stripe_customer_id: "cus_reg_1",
       stripe_subscription_id: "sub_reg_1",
     });
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(fake.sql, deletionEvent("evt_del", T0 + 100));
     const stale = await applyStripeEvent(fake.sql, checkoutEvent("evt_stale", T0 + 50, {}, token));
     if (!stale.ok) return;
@@ -851,6 +886,9 @@ describe("durable event log: idempotency and ordering (stale-event regressions)"
     // first grant the issuer refuses (the one-subscription rule lives there).
     const tokenMonthly = await issuedToken(accountId);
     const tokenYearly = await issuedToken(accountId);
+    // The account's FIRST subscription existed before the resubscription: the
+    // purchases record is what lets the late deletion attribute sub_reg_1.
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(
       fake.sql,
       checkoutEvent("evt_resub", T0 + 200, { subscription: "sub_reg_2" }, tokenYearly),
@@ -1093,6 +1131,9 @@ describe("charge.refunded (full refund ends Pro; partial never does)", () => {
       stripe_customer_id: "cus_reg_1",
       stripe_subscription_id: "sub_reg_2",
     });
+    // The account's FIRST subscription (sub_reg_1) was bought and replaced by
+    // sub_reg_2: the purchases record proves the refund's subscription is ours.
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(fake.sql, checkoutEvent("evt_resub_2", T0 + 200, { subscription: "sub_reg_2" }, token));
     await applyStripeEvent(fake.sql, deletionEvent("evt_del_2", T0 + 250, { id: "sub_reg_2" }));
     expect(fake.users[0]?.is_pro).toBe(false);
@@ -1110,6 +1151,7 @@ describe("charge.refunded (full refund ends Pro; partial never does)", () => {
 
   test("a charge with no customer id falls back to the stored subscription id", async () => {
     seededAccount({ is_pro: true, stripe_subscription_id: "sub_reg_1" });
+    await soldSubscription("sub_reg_1");
     const result = await applyStripeEvent(
       fake.sql,
       refundEvent("evt_refund_by_sub", T0 + 100, {
@@ -1125,11 +1167,14 @@ describe("charge.refunded (full refund ends Pro; partial never does)", () => {
     expect(fake.users[0]?.is_pro).toBe(false);
   });
 
-  test("a charge with no ids falls back to the billing email", async () => {
-    seededAccount({ is_pro: true });
+  test("a charge with no subscription id is revoked through the stored customer id", async () => {
+    seededAccount({ is_pro: true, stripe_customer_id: "cus_reg_1" });
+    // 2026-11-19 revocation identity: the email-only tier is gone — the
+    // charge now carries the VERIFIED customer id both sides store, and the
+    // billing email stays only as a log anchor.
     const result = await applyStripeEvent(
       fake.sql,
-      refundEvent("evt_refund_by_email", T0 + 100, { customer: "", subscription: "" }),
+      refundEvent("evt_refund_by_email", T0 + 100, { customer: "cus_reg_1", subscription: "" }),
     );
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -1182,6 +1227,7 @@ describe("charge.refunded (full refund ends Pro; partial never does)", () => {
       stripe_customer_id: "cus_reg_1",
       stripe_subscription_id: "sub_reg_1",
     });
+    await soldSubscription("sub_reg_1");
     await applyStripeEvent(fake.sql, deletionEvent("evt_del_first", T0 + 50));
     expect(fake.users[0]?.is_pro).toBe(false);
     expect(fake.users[0]?.stripe_subscription_id).toBeNull();

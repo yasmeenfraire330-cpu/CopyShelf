@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { FakeDb } from "./fake-db";
 import { applyStripeEvent, verifyStripeSignature, STRIPE_WEBHOOK_PATH } from "../stripe-webhook";
-import { issuePurchaseReference } from "../purchases";
+import { issuePurchaseReference, insertPurchase } from "../purchases";
 import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
 import { setWebhookDatabaseForTests } from "../stripe-webhook";
 // The real serving dispatch (serve.ts binds port 3000 only when it is the entry
@@ -124,6 +124,23 @@ function seedProAccount(db: FakeDb, email = EMAIL): void {
     stripe_customer_id: "cus_audit_1",
     stripe_subscription_id: "sub_audit_1",
     created_at: new Date().toISOString(),
+  });
+  // The seeded Pro account in-story bought sub_audit_1 (revocation identity,
+  // 2026-11-19): record the purchase so deletion/refund gates can attribute
+  // the subscription this business sold. Written through the production
+  // `insertPurchase`; fixture setup only.
+  void insertPurchase(db.sql, {
+    accountId: "00000000-0000-4000-8000-0000000000a1",
+    eventId: "evt_sold_sub_audit_1",
+    customerId: "cus_audit_1",
+    subscriptionId: "sub_audit_1",
+    invoiceId: "",
+    productId: "prod_test_pro",
+    priceId: "price_test_monthly",
+    amountPaid: MONTHLY.amount,
+    currency: "usd",
+    kind: "first_payment",
+    createdSeconds: 900,
   });
 }
 

@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { Row, Sql } from "./types";
-import { isValidEmail, normalizeEmail } from "./users";
+import { normalizeEmail } from "./users";
 import { ensureSchema } from "./schema";
 import { claimReference, findSpendableReference, insertPurchase, markReferenceRefused } from "./purchases";
 import { verifyAllowlistedPurchase } from "./prices";
@@ -206,7 +206,9 @@ export type StripeEventNote =
   | "price_not_allowlisted"
   | "unpaid_invoice"
   | "non_usd_invoice"
-  | "unmatched_invoice";
+  | "unmatched_invoice"
+  | "unverifiable_ownership"
+  | "customer_account_conflict";
 
 export type StripeEventResult =
   | {
@@ -604,6 +606,20 @@ async function grantProByAccount(
 }
 
 /**
+ * The accounts (by id) that hold a `purchases` row for the given subscription
+ * id — the durable record of what THIS business sold (owner decision
+ * 2026-11-19: a revocation may only clear a grant we issued, and the
+ * `purchases` table is that record). A subscription id that matches no row is
+ * an event about something we never sold.
+ */
+async function purchasesAccountIds(db: Sql, subscriptionId: string): Promise<Set<string>> {
+  const rows = await db<Row>`
+    select distinct account_id from purchases where stripe_subscription_id = ${subscriptionId}
+  `;
+  return new Set(rows.map((row) => String(row.account_id)));
+}
+
+/**
  * Record a refused grant: the delivery is acknowledged (200, so Stripe does
  * not retry forever), the event is on the durable record with its anchors, and
  * nothing was applied. Every refusal in the grant paths answers through here.
@@ -740,6 +756,22 @@ async function applyCheckoutGrant(
     return refuseGrant(db, eventId, type, anchors, created, note);
   }
   const { id: referenceId, accountId } = reference;
+
+  // The payment's own identity must agree with the reference. When the
+  // session's Stripe customer id is already stored on a DIFFERENT account,
+  // the payment cannot be attributed to one account with confidence — grant
+  // nobody (owner decision 2026-11-19: a Pro entitlement may not ride on an
+  // identity two accounts both claim). Recorded for investigation; the
+  // reference stays spendable, because the account that requested it did
+  // nothing wrong — only this payment is unattributable.
+  if (anchors.customerId) {
+    const holder = await db<Row>`
+      select id, email, stripe_subscription_id from users where stripe_customer_id = ${anchors.customerId}
+    `;
+    if (holder.some((row) => String(row.id) !== accountId)) {
+      return refuseGrant(db, eventId, type, anchors, created, "customer_account_conflict");
+    }
+  }
 
   if (await grantIsStale(db, anchors, created)) {
     // A recorded revocation ends this payment's claim; the reference stays
@@ -1204,10 +1236,15 @@ async function applyRefundEvent(
     }
   }
 
-  // Matching: stored customer id first, then stored subscription id, then the
-  // billing email. Candidates are read (not updated) so the preservation rule
-  // below can filter them; the update itself only ever sets the same flag the
-  // deletion path sets, so a concurrent change loses nothing that matters.
+  // Matching: stored customer id first, then stored subscription id. The
+  // legacy third tier — a match on the billing email — is GONE (owner decision
+  // 2026-11-19: no entitlement may change on an email alone). An event that
+  // carries neither id falls through to the no-match refusal below, recorded
+  // with `unverifiable_ownership` so it can be investigated; it must not
+  // silently do nothing and it must not guess. Candidates are read (not
+  // updated) so the preservation rule below can filter them; the update itself
+  // only ever sets the same flag the deletion path sets, so a concurrent
+  // change loses nothing that matters.
   let candidates: Row[] = [];
   if (customerId) {
     candidates = await db<Row>`
@@ -1217,11 +1254,6 @@ async function applyRefundEvent(
   if (candidates.length === 0 && subscriptionId) {
     candidates = await db<Row>`
       select id, email, stripe_subscription_id from users where stripe_subscription_id = ${subscriptionId}
-    `;
-  }
-  if (candidates.length === 0 && isValidEmail(email)) {
-    candidates = await db<Row>`
-      select id, email, stripe_subscription_id from users where lower(email) = ${email}
     `;
   }
 
@@ -1250,6 +1282,21 @@ async function applyRefundEvent(
         return !(subscriptionId && stored && stored !== subscriptionId);
       });
 
+  // Revocation identity (owner decision 2026-11-19): a refund may only clear a
+  // grant THIS business issued, and the `purchases` table is that record. When
+  // the payload names a subscription, every account the update would touch
+  // must hold a purchase row for it — otherwise this is an event about
+  // something we never sold (a foreign business's charge on the shared Stripe
+  // account, or an id our records never issued). Record it for investigation,
+  // change nothing; fail toward the paying customer.
+  if (subscriptionId && toClear.length > 0) {
+    const owned = await purchasesAccountIds(db, subscriptionId);
+    if (toClear.some((account) => !owned.has(String(account.id)))) {
+      await recordStripeEvent(db, eventId, REFUND_EVENT_TYPE, withMatchedEmail(anchors, candidates), created);
+      return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
+    }
+  }
+
   for (const account of toClear) {
     await db<Row>`update users set is_pro = false where id = ${account.id}`;
   }
@@ -1262,10 +1309,11 @@ async function applyRefundEvent(
   if (candidates.length > 0) {
     return { ok: true, applied: false, matched: 0, note: "preserved_other_entitlement" };
   }
-  // No account exists for the refunded charge (requirement: record + log,
-  // never break the webhook). Still recorded: the ids are durable ordering
-  // state, and the caller logs the gap loudly.
-  return { ok: true, applied: false, matched: 0 };
+  // No verified identifier tied this refund to an account (requirement:
+  // record + log, never break the webhook). The ids are durable ordering
+  // state, and the caller logs the gap loudly — with an investigation note,
+  // since the legacy email tier that used to rescue such an event is gone.
+  return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
 }
 
 /**
@@ -1321,6 +1369,31 @@ async function applyDeletionEvent(
   // the paying customer keeps Pro through the surviving subscription, and the
   // fail-safe direction stays toward them.
   const otherActive = named ? await hasOtherActiveGrant(db, anchors, subscriptionId) : false;
+
+  // Revocation identity (owner decision 2026-11-19): a deletion may only clear
+  // a grant THIS business issued, and the `purchases` table is that record.
+  // When the payload names a subscription, every account the updates below
+  // would touch must hold a purchase row for it — otherwise this is an event
+  // about something we never sold (a foreign business's subscription on the
+  // shared Stripe account, or an id our records never issued). Record it for
+  // investigation, change nothing. The candidate set mirrors the update order
+  // (customer id first, then subscription id) so the gate covers exactly the
+  // rows the updates see.
+  if (named) {
+    let touched = customerId
+      ? await db<Row>`select id from users where stripe_customer_id = ${customerId}`
+      : [];
+    if (touched.length === 0) {
+      touched = await db<Row>`select id from users where stripe_subscription_id = ${subscriptionId}`;
+    }
+    if (touched.length > 0) {
+      const owned = await purchasesAccountIds(db, subscriptionId);
+      if (touched.some((row) => !owned.has(String(row.id)))) {
+        await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, touched), created);
+        return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
+      }
+    }
+  }
 
   // Ids first: the deletion event usually has no email to fall back on.
   if (customerId) {
@@ -1383,49 +1456,14 @@ async function applyDeletionEvent(
       };
     }
   }
-  // Fallback: the legacy path, when the event happens to carry an email.
-  if (!isValidEmail(email)) {
-    // Nothing to match against — acknowledge so Stripe does not retry forever.
-    // Still recorded: the ids are durable ordering state even with no account.
-    await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
-    return {
-      ok: true,
-      applied: false,
-      matched: 0,
-      ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
-    };
-  }
-  const rows = otherActive
-    ? await db<Row>`
-      update users
-         set stripe_subscription_id = case
-           when ${subscriptionId || null}::text is not null
-             and stripe_subscription_id = ${subscriptionId || null}::text
-           then null
-           else stripe_subscription_id
-         end
-       where lower(email) = ${email}
-       returning id, email
-    `
-    : await db<Row>`
-      update users
-         set is_pro = false,
-             stripe_subscription_id = case
-               when ${subscriptionId || null}::text is null
-                 or stripe_subscription_id = ${subscriptionId || null}::text
-               then null
-               else stripe_subscription_id
-             end
-       where lower(email) = ${email}
-       returning id, email
-    `;
-  await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, withMatchedEmail(anchors, rows), created);
-  return {
-    ok: true,
-    applied: rows.length > 0,
-    matched: rows.length,
-    ...(otherActive ? { note: "preserved_other_entitlement" as const } : {}),
-  };
+  // No verified identifier tied this deletion to an account. The legacy email
+  // fallback is GONE (owner decision 2026-11-19: no entitlement may change on
+  // an email alone — the account's email is not a verified Stripe identifier,
+  // and on a shared Stripe account it can name another business's customer).
+  // Acknowledge so Stripe does not retry forever, record with an investigation
+  // note, change nothing.
+  await recordStripeEvent(db, eventId, DELETION_EVENT_TYPE, anchors, created);
+  return { ok: true, applied: false, matched: 0, note: "unverifiable_ownership" };
 }
 
 /** The event's email, or the email of the account the event matched. */

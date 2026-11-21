@@ -708,3 +708,221 @@ describe("the purchases record", () => {
     expect(fake.purchases).toHaveLength(1);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The sign-in gate on startCheckout (owner decision 2026-11-19)
+//
+// A buyer must sign in or create an account BEFORE purchasing: no session, no
+// reference, no checkout link — the purchase binds to the authenticated
+// account only, and no email fallback can mint one. The handler is driven
+// through mocks of its seams (the session resolver, the database handle and
+// the createServerFn wrapper); issuePurchaseReference, purchases.ts and the
+// handler code itself run for real against the FakeDb.
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Account binding on the spend side (owner decision 2026-11-19)
+// ---------------------------------------------------------------------------
+
+describe("account binding: the payment's customer must agree with the reference", () => {
+  beforeEach(() => {
+    fake = new FakeDb();
+    setCopyShelfPricesForTests(TEST_PRICES);
+  });
+
+  test("a checkout whose Stripe customer id belongs to ANOTHER account refuses both — nobody is granted", async () => {
+    const accountA = seedAccount();
+    // Account B already holds the Stripe customer id the checkout will carry:
+    // the session "resolves to" B while the reference binds A.
+    seedAccount({
+      id: "00000000-0000-4000-8000-000000000002",
+      email: "b@example.com",
+      stripe_customer_id: "cus_test_1",
+    });
+    const token = await issuedToken(accountA);
+    const result = await applyStripeEvent(fake.sql, checkoutEvent("evt_cross_account", {}, token));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.note).toBe("customer_account_conflict");
+    expect(result.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(false); // A: not granted
+    expect(fake.users[1]?.is_pro).toBe(false); // B: not granted
+    expect(fake.purchases).toHaveLength(0);
+    expect(fake.stripeEvents.some((e) => e.event_id === "evt_cross_account")).toBe(true);
+    // The reference holder did nothing wrong: the reference stays spendable.
+    expect(fake.purchaseReferences[0]?.status).toBe("issued");
+  });
+
+  test("the same checkout with no conflicting holder grants the reference's account as usual", async () => {
+    const accountId = seedAccount();
+    seedAccount({
+      id: "00000000-0000-4000-8000-000000000002",
+      email: "b@example.com",
+      stripe_customer_id: "cus_someone_else",
+    });
+    const token = await issuedToken(accountId);
+    const result = await applyStripeEvent(fake.sql, checkoutEvent("evt_agreeing", {}, token));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.users[1]?.is_pro).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Revocation identity (owner decision 2026-11-19): no email tier, only
+// verified Stripe identifiers and this business's own purchases record
+// ---------------------------------------------------------------------------
+
+/** A customer.subscription.deleted payload carrying ONLY a billing email. */
+function deletionEmailOnly(id: string, email: string, created = 1_700_000_100): unknown {
+  return {
+    id,
+    type: "customer.subscription.deleted",
+    created,
+    data: {
+      object: { object: "subscription", customer_email: email },
+    },
+  };
+}
+
+/** A charge.refunded payload carrying ONLY a billing email (full refund). */
+function refundEmailOnly(id: string, email: string, created = 1_700_000_100): unknown {
+  return {
+    id,
+    type: "charge.refunded",
+    created,
+    data: {
+      object: {
+        object: "charge",
+        amount: 1200,
+        amount_refunded: 1200,
+        refunded: true,
+        billing_details: { email },
+      },
+    },
+  };
+}
+
+describe("revocation identity: an unverifiable event changes nothing and is recorded", () => {
+  beforeEach(() => {
+    fake = new FakeDb();
+    setCopyShelfPricesForTests(TEST_PRICES);
+  });
+
+  test("a deletion with no verifiable identifier (email only) leaves Pro untouched", async () => {
+    seedAccount({ is_pro: true, email: "owner@example.com" });
+    const result = await applyStripeEvent(
+      fake.sql,
+      deletionEmailOnly("evt_del_email_only", "owner@example.com"),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.note).toBe("unverifiable_ownership");
+    expect(result.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.some((e) => e.event_id === "evt_del_email_only")).toBe(true);
+  });
+
+  test("a refund with no verifiable identifier (email only) leaves Pro untouched", async () => {
+    seedAccount({ is_pro: true, email: "owner@example.com" });
+    const result = await applyStripeEvent(
+      fake.sql,
+      refundEmailOnly("evt_refund_email_only", "owner@example.com"),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.note).toBe("unverifiable_ownership");
+    expect(result.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.some((e) => e.event_id === "evt_refund_email_only")).toBe(true);
+  });
+
+  test("a deletion naming a subscription the purchases record never sold changes nothing", async () => {
+    seedAccount({ is_pro: true, stripe_customer_id: "cus_test_1" });
+    // No purchases row: sub_foreign was never sold by this business.
+    const result = await applyStripeEvent(fake.sql, {
+      id: "evt_del_unsold",
+      type: "customer.subscription.deleted",
+      created: 1_700_000_100,
+      data: { object: { object: "subscription", id: "sub_foreign", customer: "cus_test_1" } },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.note).toBe("unverifiable_ownership");
+    expect(result.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.users[0]?.stripe_subscription_id).toBeUndefined();
+    expect(fake.stripeEvents.some((e) => e.event_id === "evt_del_unsold")).toBe(true);
+  });
+
+  test("a refund naming a subscription the purchases record never sold changes nothing", async () => {
+    seedAccount({ is_pro: true, stripe_customer_id: "cus_test_1" });
+    const result = await applyStripeEvent(fake.sql, {
+      id: "evt_refund_unsold",
+      type: "charge.refunded",
+      created: 1_700_000_100,
+      data: {
+        object: {
+          object: "charge",
+          amount: 1200,
+          amount_refunded: 1200,
+          refunded: true,
+          customer: "cus_test_1",
+          subscription: "sub_foreign",
+          billing_details: { email: "merchant@example.com" },
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.note).toBe("unverifiable_ownership");
+    expect(result.applied).toBe(false);
+    expect(fake.users[0]?.is_pro).toBe(true);
+    expect(fake.stripeEvents.some((e) => e.event_id === "evt_refund_unsold")).toBe(true);
+  });
+
+  test("the gate is not over-broad: a deletion for a subscription the account DID buy still revokes", async () => {
+    const accountId = seedAccount();
+    const token = await issuedToken(accountId);
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_owned_grant", {}, token));
+    expect(fake.users[0]?.is_pro).toBe(true);
+    const result = await applyStripeEvent(fake.sql, {
+      id: "evt_del_owned",
+      type: "customer.subscription.deleted",
+      created: 1_700_000_100,
+      data: { object: { object: "subscription", id: "sub_test_1", customer: "cus_test_1" } },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+
+  test("the gate is not over-broad: a refund naming the bought subscription still revokes", async () => {
+    const accountId = seedAccount();
+    const token = await issuedToken(accountId);
+    await applyStripeEvent(fake.sql, checkoutEvent("evt_owned_refund", {}, token));
+    const result = await applyStripeEvent(fake.sql, {
+      id: "evt_refund_owned",
+      type: "charge.refunded",
+      created: 1_700_000_100,
+      data: {
+        object: {
+          object: "charge",
+          amount: 1200,
+          amount_refunded: 1200,
+          refunded: true,
+          customer: "cus_test_1",
+          subscription: "sub_test_1",
+          billing_details: { email: "merchant@example.com" },
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.applied).toBe(true);
+    expect(fake.users[0]?.is_pro).toBe(false);
+  });
+});

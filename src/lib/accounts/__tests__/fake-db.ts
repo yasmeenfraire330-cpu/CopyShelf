@@ -158,6 +158,16 @@ export class FakeDb {
         .map((user) => ({ id: user.id }));
     }
 
+    if (text.startsWith("select id from users where stripe_customer_id = ?")) {
+      // Deletion-path revocation identity gate (2026-11-19): which accounts
+      // the customer-id update branch would touch, so the purchases check can
+      // run before anything changes.
+      const customerId = String(values[0]);
+      return this.users
+        .filter((user) => user.stripe_customer_id === customerId)
+        .map((user) => ({ id: user.id }));
+    }
+
     // --- purchase_references (D3) --------------------------------------------
     if (
       text.startsWith(
@@ -283,6 +293,19 @@ export class FakeDb {
         .filter((row) => row.stripe_subscription_id === subscriptionId)
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
       return matches.slice(0, 1).map((row) => ({ account_id: row.account_id }));
+    }
+
+    if (text.startsWith("select distinct account_id from purchases")) {
+      // Revocation identity gate (2026-11-19): the accounts that hold a
+      // purchases row for the payload's subscription id — the record of what
+      // THIS business sold. Every matching account id, not just the newest.
+      const subscriptionId = String(values[0]);
+      const ids = new Set(
+        this.purchases
+          .filter((row) => row.stripe_subscription_id === subscriptionId)
+          .map((row) => String(row.account_id)),
+      );
+      return [...ids].map((account_id) => ({ account_id }));
     }
 
     if (text.startsWith("update users set is_pro = false, stripe_subscription_id = case")) {
