@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { FakeDb } from "../accounts/__tests__/fake-db";
 import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../accounts/prices";
-import { startCheckoutForUser, type StartCheckoutResult } from "../billing";
+import { setCheckoutPausedForTests, startCheckoutForUser, type StartCheckoutResult } from "../billing";
 import { issuePurchaseReference } from "../accounts/purchases";
 
 /**
@@ -49,11 +49,17 @@ describe("sign-in acceptance (owner decision 2026-11-19): no session, no purchas
     setCopyShelfPricesForTests(TEST_PRICES);
     process.env.STRIPE_PAYMENT_LINK_URL = TEST_LINK;
     process.env.STRIPE_PAYMENT_LINK_URL_YEARLY = TEST_LINK;
+    // The checkout pause (CHECKOUT_PAUSED in billing.ts) is a production
+    // state, not part of what this file verifies: it lifts here so these
+    // tests keep exercising the real sign-in gate and reference issuance —
+    // the exact code that runs when checkout reopens.
+    setCheckoutPausedForTests(false);
   });
   afterEach(() => {
     delete process.env.STRIPE_PAYMENT_LINK_URL;
     delete process.env.STRIPE_PAYMENT_LINK_URL_YEARLY;
     setCopyShelfPricesForTests(null);
+    setCheckoutPausedForTests(null);
   });
 
   test("an unauthenticated visitor is refused with signin_required and no reference row", async () => {
