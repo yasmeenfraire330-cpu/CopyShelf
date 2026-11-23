@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { AccountMenu } from "~/components/AccountMenu";
+import { MobileMenu } from "~/components/MobileMenu";
 import { GUIDES } from "~/lib/guides";
 import { SITE_URL, socialMeta } from "~/lib/social";
 import { LivingLogo } from "~/components/LivingLogo";
@@ -128,9 +129,9 @@ const FAQS: { question: string; answer: ReactNode }[] = [
           . Accounts use email and password — there’s no social login.
         </p>
         <p className="mt-3">
-          Payments run through Stripe’s hosted checkout, so card details never touch CopyShelf.
-          Your Pro status is matched to your account by the email you paid with or by Stripe’s own
-          customer and subscription IDs.
+          Payments run through Stripe's hosted checkout, so card details never touch CopyShelf. Pro
+          is tied to the account you sign in with: checkout opens for your signed-in account, and
+          the payment binds to that account.
         </p>
       </>
     ),
@@ -183,12 +184,11 @@ const FAQS: { question: string; answer: ReactNode }[] = [
     question: "How do I cancel CopyShelf Pro?",
     answer: (
       <p>
-        Cancel any time: reply to your Stripe receipt email, or write to{" "}
+        Billing and cancellation questions: email{" "}
         <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
           support@getcopyshelf.com
         </a>
-        , and the subscription is canceled — your account returns to the free tier’s allowance of
-        twenty generations a day.
+        .
       </p>
     ),
   },
@@ -220,6 +220,12 @@ function FaqPage() {
               Pricing
             </a>
           </nav>
+          <MobileMenu
+            links={[
+              { label: "How it works", href: "/#how-it-works" },
+              { label: "Pricing", href: "/#pricing" },
+            ]}
+          />
           <div className="flex items-center gap-2">
             <AccountMenu compact />
             <a
