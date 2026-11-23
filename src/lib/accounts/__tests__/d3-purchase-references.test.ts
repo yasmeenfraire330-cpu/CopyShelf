@@ -499,7 +499,7 @@ describe("checkout refusals (each records the event and grants nothing)", () => 
     expect(result.note).toBe("used_purchase_reference");
   });
 
-  test("a price outside the allowlist burns the reference and grants nothing", async () => {
+  test("a price outside the allowlist is refused and grants nothing, leaving the reference spendable", async () => {
     const accountId = seedAccount();
     const token = await issuedToken(accountId);
     const result = await applyStripeEvent(
@@ -510,7 +510,10 @@ describe("checkout refusals (each records the event and grants nothing)", () => 
     if (!result.ok) return;
     expect(result.note).toBe("price_not_allowlisted");
     expect(fake.users[0]?.is_pro).toBe(false);
-    expect(fake.purchaseReferences[0]?.status).toBe("refused");
+    // The refusal is recorded, but the reference is NOT burned: a payment that
+    // is not ours is not the buyer's fault, and the buyer it was issued to
+    // still gets to complete the purchase they asked for.
+    expect(fake.purchaseReferences[0]?.status).toBe("issued");
     expect(fake.purchases).toHaveLength(0);
     expect(fake.stripeEvents.some((e) => e.event_id === "evt_otherprice")).toBe(true);
   });
@@ -697,8 +700,10 @@ describe("with a PLACEHOLDER allowlist, every grant is refused", () => {
     expect(fake.users[0]?.is_pro).toBe(false);
     expect(fake.purchases).toHaveLength(0);
     expect(fake.stripeEvents.some((e) => e.event_id === "evt_placeholder_checkout")).toBe(true);
-    // And the reference is burned: one attempt, one refusal, no silent retry.
-    expect(fake.purchaseReferences[0]?.status).toBe("refused");
+    // And the reference stays spendable (the refusal is on record, not burned):
+    // a payment that is not ours is not the buyer's fault, and misuse stays
+    // bounded by the single-use claim and the reference expiry.
+    expect(fake.purchaseReferences[0]?.status).toBe("issued");
   });
 
   test("a paid renewal invoice grants nothing", async () => {
