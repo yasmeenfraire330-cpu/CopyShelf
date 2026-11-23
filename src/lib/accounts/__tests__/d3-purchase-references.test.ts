@@ -47,6 +47,18 @@ const TEST_PRICES: Record<string, AllowlistedPrice> = {
   price_test_yearly: YEARLY,
 };
 
+/**
+ * A literal placeholder map, used to prove the fail-closed rule independently
+ * of what the shipped constant happens to hold. Since 2026-11-23 the shipped
+ * constant holds the two real CopyShelf price ids, so a test that wants to
+ * exercise "unconfigured means refuse everything" must supply its own
+ * placeholders rather than rely on the module's own state.
+ */
+const PLACEHOLDER_PRICES: Record<string, AllowlistedPrice> = {
+  price_PLACEHOLDER_MONTHLY: { product: "prod_PLACEHOLDER", amount: 1200, currency: "usd" },
+  price_PLACEHOLDER_YEARLY: { product: "prod_PLACEHOLDER", amount: 12000, currency: "usd" },
+};
+
 let fake: FakeDb;
 beforeEach(() => {
   fake = new FakeDb();
@@ -142,10 +154,10 @@ function invoiceEvent(
 // ---------------------------------------------------------------------------
 
 describe("the price allowlist (D3 §3.3)", () => {
-  test("the shipped map is PLACEHOLDER and therefore unconfigured", () => {
-    // No override: the constant as it ships. Refusing everything until the
-    // owner supplies the two live price ids is the rule that must not break.
-    setCopyShelfPricesForTests(null);
+  test("a PLACEHOLDER map is unconfigured and refuses every grant", () => {
+    // The rule that must not break: a map still holding placeholders refuses
+    // everything, whether or not the real ids have been supplied elsewhere.
+    setCopyShelfPricesForTests(PLACEHOLDER_PRICES);
     expect(allowlistIsConfigured()).toBe(false);
     expect(allowlistedPrice("price_anything_at_all")).toBeNull();
     expect(
@@ -155,6 +167,39 @@ describe("the price allowlist (D3 §3.3)", () => {
         currency: "usd",
       }).ok,
     ).toBe(false);
+  });
+
+  test("the shipped map is CONFIGURED with the two verified live CopyShelf prices", () => {
+    // The constant as it ships. These are the ids the live Payment Links sell
+    // (verified 2026-11-23 against their own line items) — if this test ever
+    // fails, the allowlist has drifted from what Stripe actually charges.
+    setCopyShelfPricesForTests(null);
+    expect(allowlistIsConfigured()).toBe(true);
+    expect(Object.keys(COPY_SHELF_PRICES).sort()).toEqual([
+      "price_1UTROkRjuVQmoRtwbV74dppO",
+      "price_1UTROkRjuVQmoRtwcTMfvFr4",
+    ]);
+    // One product, two prices: monthly $12.00, yearly $120.00.
+    expect(allowlistedPrice("price_1UTROkRjuVQmoRtwbV74dppO")).toEqual({
+      product: "prod_VUQCFB6rHvr93u",
+      amount: 1200,
+      currency: "usd",
+    });
+    expect(allowlistedPrice("price_1UTROkRjuVQmoRtwcTMfvFr4")).toEqual({
+      product: "prod_VUQCFB6rHvr93u",
+      amount: 12000,
+      currency: "usd",
+    });
+    // And nothing else is on it — including every BrandBoost price on the same
+    // Stripe account.
+    for (const foreign of [
+      "price_1UTR81RjuVQmoRtwmYf3IJnq", // BrandBoost starter $99/mo
+      "price_1UTR81RjuVQmoRtw9vbIXvQB", // BrandBoost growth $299/mo
+      "price_1UTR81RjuVQmoRtw6DC9T2Ro", // BrandBoost scale $799/mo
+      "price_1UTR81RjuVQmoRtwZkwj9wbp", // BrandBoost proof $49 one-off
+    ]) {
+      expect(allowlistedPrice(foreign)).toBeNull();
+    }
   });
 
   test("a configured map resolves its own prices and refuses unknown ones", () => {
@@ -634,10 +679,12 @@ describe("invoice refusals (each records the event and grants nothing)", () => {
 // The rule that must not be broken: a placeholder allowlist refuses EVERY grant
 // ---------------------------------------------------------------------------
 
-describe("with the SHIPPED placeholder allowlist, every grant is refused", () => {
+describe("with a PLACEHOLDER allowlist, every grant is refused", () => {
   beforeEach(() => {
-    // The module as it ships: placeholders, no real price ids, no override.
-    setCopyShelfPricesForTests(null);
+    // A map still holding placeholders. Since 2026-11-23 the shipped constant
+    // carries the real price ids, so the fail-closed rule is proved with an
+    // explicit placeholder map rather than the module's own state.
+    setCopyShelfPricesForTests(PLACEHOLDER_PRICES);
   });
 
   test("a paid checkout through a perfectly valid reference grants nothing", async () => {
@@ -664,9 +711,9 @@ describe("with the SHIPPED placeholder allowlist, every grant is refused", () =>
     expect(fake.stripeEvents.some((e) => e.event_id === "evt_placeholder_invoice")).toBe(true);
   });
 
-  test("the shipped constant itself is the placeholder the brief warns about", () => {
-    expect(Object.keys(COPY_SHELF_PRICES).length).toBe(2);
-    for (const key of Object.keys(COPY_SHELF_PRICES)) {
+  test("the placeholder map used here is what the fail-closed rule is about", () => {
+    expect(Object.keys(PLACEHOLDER_PRICES).length).toBe(2);
+    for (const key of Object.keys(PLACEHOLDER_PRICES)) {
       expect(key).toContain("PLACEHOLDER");
     }
   });
