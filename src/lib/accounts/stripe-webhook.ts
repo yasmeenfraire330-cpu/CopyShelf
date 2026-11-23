@@ -788,15 +788,24 @@ async function applyCheckoutGrant(
   }
 
   // The allowlist: the business-isolation fix. Unknown price, missing amount,
-  // wrong currency or an unconfigured allowlist refuses the grant and burns
-  // the reference — one checkout attempt is one reference.
+  // wrong currency or an unconfigured allowlist refuses the grant and records
+  // the refusal — the reference STAYS spendable, because a payment that is not
+  // ours is not the buyer's fault: a foreign event that happens to carry a
+  // genuine CopyShelf buyer's reference must leave that buyer free to complete
+  // the purchase they asked for. Misuse stays bounded by the single-use claim
+  // (claimReference) and the reference expiry — one live purchase is still one
+  // reference.
   const priceCheck = verifyAllowlistedPurchase({
     priceIds: checkoutPriceIds(object),
     amount: sessionAmountTotal(object),
     currency: eventCurrency(object),
   });
   if (!priceCheck.ok) {
-    await markReferenceRefused(db, referenceId);
+    // Deliberately NOT markReferenceRefused here: the refused payment names a
+    // price this business never sells, so no CopyShelf money moved on it, and
+    // burning the reference could strand the buyer it was issued to. The
+    // refusal is still logged and recorded below. The second burn (account
+    // vanished mid-grant) is a different situation — see the comment there.
     console.error(
       `[copyshelf] Stripe webhook REFUSED a checkout grant: ${priceCheck.reason}. ` +
         `Only the allowlisted CopyShelf Pro prices grant Pro — nothing was applied.`,
@@ -809,6 +818,11 @@ async function applyCheckoutGrant(
   if (granted.length === 0) {
     // The account vanished between the lookup and the grant (deleted
     // mid-flight). Fail closed: no grant, the reference is burned, recorded.
+    // This burn stays, unlike the price refusal above, because no buyer is
+    // waiting behind it: the reference is bound to an account that no longer
+    // exists, so no later delivery through it could ever grant anyone — there
+    // is nothing spendable left to protect, and the durable `refused` state is
+    // honest about that.
     await markReferenceRefused(db, referenceId);
     return refuseGrant(db, eventId, type, anchors, created, "unknown_purchase_reference");
   }

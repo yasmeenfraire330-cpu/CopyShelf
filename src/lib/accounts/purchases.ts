@@ -141,10 +141,12 @@ export async function markReferenceExpired(db: Sql, id: string): Promise<void> {
 }
 
 /**
- * Burn a reference whose checkout was refused (price outside the allowlist, an
- * account that vanished mid-grant). One checkout attempt is one reference; a
- * refused buyer requests a fresh link. Only an `issued` row can burn — a
- * reference another delivery already granted stays `paid`.
+ * Burn a reference when the account it is bound to vanished mid-grant. A price
+ * refusal does NOT burn any more: a payment naming a price outside the
+ * allowlist is not the buyer's fault, so the reference stays spendable and the
+ * buyer it was issued to can still complete the purchase they asked for (the
+ * single-use claim and the expiry still bound misuse). Only an `issued` row can
+ * burn — a reference another delivery already granted stays `paid`.
  */
 export async function markReferenceRefused(db: Sql, id: string): Promise<void> {
   await db<Row>`
