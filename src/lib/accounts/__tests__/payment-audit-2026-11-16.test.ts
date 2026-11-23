@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 
 import { FakeDb } from "./fake-db";
 import { applyStripeEvent, verifyStripeSignature, STRIPE_WEBHOOK_PATH } from "../stripe-webhook";
-import type { ClaimMailer } from "../stripe-webhook";
+import { issuePurchaseReference, insertPurchase } from "../purchases";
+import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
 import { setWebhookDatabaseForTests } from "../stripe-webhook";
 // The real serving dispatch (serve.ts binds port 3000 only when it is the entry
 // point), driven over real HTTP on an ephemeral port — the same harness the
@@ -35,6 +36,13 @@ const LIVE_SECRET = "whsec_audit_live_not_a_real_one";
 const TEST_SECRET = "whsec_audit_test_not_a_real_one";
 const EMAIL = "audit-2026-11-16@example.com";
 
+const MONTHLY: AllowlistedPrice = { product: "prod_test_pro", amount: 1200, currency: "usd" };
+const YEARLY: AllowlistedPrice = { product: "prod_test_pro", amount: 12000, currency: "usd" };
+const TEST_PRICES: Record<string, AllowlistedPrice> = {
+  price_test_monthly: MONTHLY,
+  price_test_yearly: YEARLY,
+};
+
 function signedHeader(payload: string, secret: string, timestamp?: number): string {
   const t = timestamp ?? Math.floor(Date.now() / 1000);
   const signature = createHmac("sha256", secret).update(`${String(t)}.${payload}`).digest("hex");
@@ -59,14 +67,23 @@ function envelope(
   };
 }
 
-const checkoutObject = (email: string, subscriptionId = "sub_audit_1") => ({
+const checkoutObject = (
+  email: string,
+  subscriptionId = "sub_audit_1",
+  reference?: string,
+  customerId = "cus_audit_1",
+) => ({
   object: "checkout.session",
   mode: "subscription",
   status: "complete",
   payment_status: "paid",
   customer_details: { email },
-  customer: "cus_audit_1",
+  customer: customerId,
   subscription: subscriptionId,
+  amount_total: MONTHLY.amount,
+  currency: "usd",
+  line_items: { data: [{ price: { id: "price_test_monthly" } }] },
+  ...(reference === undefined ? {} : { client_reference_id: reference }),
 });
 
 const chargeObject = (email: string) => ({
@@ -90,7 +107,11 @@ const invoiceObject = (email: string, status = "paid", subscriptionId = "sub_aud
   subscription: subscriptionId,
   customer: "cus_audit_1",
   customer_email: email,
-  lines: { data: [] },
+  // A real $12 renewal in minor units; the grant requires amount_paid > 0,
+  // and the line-item price must be on the allowlist (D3).
+  amount_paid: MONTHLY.amount,
+  currency: "usd",
+  lines: { data: [{ price: { id: "price_test_monthly" } }] },
 });
 
 const updatedSubscriptionObject = (subscriptionId = "sub_audit_1") => ({
@@ -111,18 +132,51 @@ function seedProAccount(db: FakeDb, email = EMAIL): void {
     stripe_subscription_id: "sub_audit_1",
     created_at: new Date().toISOString(),
   });
+  // The seeded Pro account in-story bought sub_audit_1 (revocation identity,
+  // 2026-11-19): record the purchase so deletion/refund gates can attribute
+  // the subscription this business sold. Written through the production
+  // `insertPurchase`; fixture setup only.
+  void insertPurchase(db.sql, {
+    accountId: "00000000-0000-4000-8000-0000000000a1",
+    eventId: "evt_sold_sub_audit_1",
+    customerId: "cus_audit_1",
+    subscriptionId: "sub_audit_1",
+    invoiceId: "",
+    productId: "prod_test_pro",
+    priceId: "price_test_monthly",
+    amountPaid: MONTHLY.amount,
+    currency: "usd",
+    kind: "first_payment",
+    createdSeconds: 900,
+  });
 }
 
 let fake: FakeDb;
-let sentClaims: { to: string; claimLink: string }[];
-let fakeMailer: ClaimMailer;
 beforeEach(() => {
   fake = new FakeDb();
-  sentClaims = [];
-  fakeMailer = async (args) => {
-    sentClaims.push(args);
-  };
+  setCopyShelfPricesForTests(TEST_PRICES);
 });
+afterEach(() => {
+  setCopyShelfPricesForTests(null);
+});
+
+/** Seed a non-Pro account and issue it `count` references through the production path. */
+async function seedAccountWithReferences(email = EMAIL, count = 1): Promise<string[]> {
+  fake.users.push({
+    id: `00000000-0000-4000-8000-${String(fake.users.length + 1).padStart(12, "0")}`,
+    email,
+    password_hash: "hash",
+    is_pro: false,
+    created_at: new Date().toISOString(),
+  });
+  const tokens: string[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const issued = await issuePurchaseReference(fake.sql, String(fake.users[fake.users.length - 1]!.id));
+    if (!issued.ok) throw new Error(`reference issue failed: ${issued.code}`);
+    tokens.push(issued.token);
+  }
+  return tokens;
+}
 
 // --- A1: signature validation surface ----------------------------------------
 
@@ -194,21 +248,28 @@ describe("A1 signature validation", () => {
 
 describe("A2 duplicate handling / evidence standard", () => {
   test(
-    "GAP(A2) a simulated concurrent double-delivery of the same checkout provisions exactly one " +
-      "account, sends exactly one claim email, and records the event exactly once",
+    "GAP(A2) a simulated concurrent double-delivery of the same checkout grants exactly one account " +
+      "through the single-use reference, and records the event exactly once",
     async () => {
-      const event = envelope("checkout.session.completed", checkoutObject(EMAIL), { id: "evt_audit_race_1" });
+      // D3: the account exists BEFORE the payment (sign-in first) and the
+      // checkout carries its purchase reference. Two racing deliveries of the
+      // same event: one grant, one purchase row (the reference is single-use
+      // and the event id dedups), never two.
+      const [token] = await seedAccountWithReferences(EMAIL, 1);
+      const event = envelope("checkout.session.completed", checkoutObject(EMAIL, "sub_audit_1", token), {
+        id: "evt_audit_race_1",
+      });
 
       const [first, second] = await Promise.all([
-        applyStripeEvent(fake.sql, event, fakeMailer),
-        applyStripeEvent(fake.sql, event, fakeMailer),
+        applyStripeEvent(fake.sql, event),
+        applyStripeEvent(fake.sql, event),
       ]);
 
       expect(first.ok).toBe(true);
       expect(second.ok).toBe(true);
       expect(fake.users.length).toBe(1);
       expect(fake.users[0]?.is_pro).toBe(true);
-      expect(sentClaims.length).toBe(1);
+      expect(fake.purchases.length).toBe(1); // one purchase recorded, not two
       expect(
         fake.stripeEvents.filter((row) => row.event_id === "evt_audit_race_1").length,
       ).toBe(1);
@@ -348,8 +409,11 @@ describe("A4 access-change matrix overlaps", () => {
         created: 1100,
       });
       expect((await applyStripeEvent(fake.sql, deletion)).applied).toBe(true);
-      // …the customer resubscribes with a NEW subscription…
-      const resub = envelope("checkout.session.completed", checkoutObject(EMAIL, "sub_audit_2"), {
+      // …the customer resubscribes with a NEW subscription — signed in first
+      // (D3): the reference is issued once the deletion has cleared Pro.
+      const issued = await issuePurchaseReference(fake.sql, String(fake.users[0]!.id));
+      if (!issued.ok) throw new Error(`reference issue failed: ${issued.code}`);
+      const resub = envelope("checkout.session.completed", checkoutObject(EMAIL, "sub_audit_2", issued.token), {
         id: "evt_audit_resub_2",
         created: 1200,
       });
@@ -427,8 +491,16 @@ function servingEvent(opts: {
   email?: string;
   livemode?: boolean;
   created?: number;
+  token?: string;
+  customer?: string;
+  subscription?: string;
 }): string {
-  const object = checkoutObject(opts.email ?? EMAIL);
+  const object = checkoutObject(
+    opts.email ?? EMAIL,
+    opts.subscription ?? "sub_audit_1",
+    opts.token,
+    opts.customer,
+  );
   return JSON.stringify({
     id: opts.id,
     type: "checkout.session.completed",
@@ -468,7 +540,6 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
 
   beforeEach(() => {
     fake = new FakeDb();
-    sentClaims = [];
     setWebhookDatabaseForTests(fake.sql);
     setSecrets(LIVE_SECRET, null);
   });
@@ -521,15 +592,36 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
   });
 
   test(
-    "GAP(A3) test-mode endpoint isolation: with ONLY the test secret configured a test-mode delivery " +
-      "(livemode:false) is accepted and a delivery signed with any other secret is rejected",
+    "FAIL-CLOSED (2026-11-19): with ONLY the test secret configured a test-mode delivery " +
+      "(livemode:false) is REFUSED — the endpoint is live-only — and a delivery signed with any " +
+      "other secret is refused too",
     async () => {
       setSecrets(null, TEST_SECRET);
 
+      // This used to be accepted (the old GAP(A3) behaviour: a test-only
+      // endpoint applied test-mode events). Fail-closed refuses it: a test-mode
+      // subscription must never buy real entitlement. No opt-in, no grant,
+      // nothing recorded.
       const testDelivery = servingEvent({ id: "evt_audit_testonly_1", livemode: false });
-      const ok = await post(server, testDelivery, signedHeader(testDelivery, TEST_SECRET));
-      expect(ok.status).toBe(200);
-      expect(fake.users[0]?.is_pro).toBe(true);
+      const refused = await post(server, testDelivery, signedHeader(testDelivery, TEST_SECRET));
+      expect(refused.status).toBe(400);
+      expect(fake.users[0]?.is_pro ?? false).toBe(false);
+      expect(fake.stripeEvents.length).toBe(0);
+
+      // D3 (union with #15): on an EXPLICITLY opted-in local run
+      // (STRIPE_ALLOW_TEST_EVENTS=1) the reference path still grants — the
+      // account signed in before paying, and its purchase reference binds the
+      // grant to that account even on a test-mode round.
+      process.env.STRIPE_ALLOW_TEST_EVENTS = "1";
+      try {
+        const [token] = await seedAccountWithReferences(EMAIL, 1);
+        const optInDelivery = servingEvent({ id: "evt_audit_testonly_3", livemode: false, token });
+        const ok = await post(server, optInDelivery, signedHeader(optInDelivery, TEST_SECRET));
+        expect(ok.status).toBe(200);
+        expect(fake.users[0]?.is_pro).toBe(true);
+      } finally {
+        delete process.env.STRIPE_ALLOW_TEST_EVENTS;
+      }
 
       const foreign = servingEvent({ id: "evt_audit_testonly_2", livemode: true });
       const rejected = await post(server, foreign, signedHeader(foreign, LIVE_SECRET));
@@ -539,8 +631,28 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
   );
 
   test(
-    "DEFECT(A3) a delivery signed with the LIVE secret but flagged livemode:false is a cross-mode " +
-      "contradiction: rejected 400, nothing applied, nothing recorded",
+    "FAIL-CLOSED (2026-11-19): a local run that opts in with STRIPE_ALLOW_TEST_EVENTS=1 still " +
+      "applies a test-mode delivery — the escape hatch is explicit and is never set in production",
+    async () => {
+      setSecrets(null, TEST_SECRET);
+      // D3 fixture: the account signed in before paying and holds a reference —
+      // the opt-in test-mode round grants through that reference.
+      const [token] = await seedAccountWithReferences(EMAIL, 1);
+      process.env.STRIPE_ALLOW_TEST_EVENTS = "1";
+      try {
+        const testDelivery = servingEvent({ id: "evt_audit_testonly_optin", livemode: false, token });
+        const ok = await post(server, testDelivery, signedHeader(testDelivery, TEST_SECRET));
+        expect(ok.status).toBe(200);
+        expect(fake.users[0]?.is_pro).toBe(true);
+      } finally {
+        delete process.env.STRIPE_ALLOW_TEST_EVENTS;
+      }
+    },
+  );
+
+  test(
+    "DEFECT(A3) a delivery signed with the LIVE secret but flagged livemode:false is refused 400, " +
+      "nothing applied, nothing recorded",
     async () => {
       const payload = servingEvent({ id: "evt_audit_crossmode_1", livemode: false });
       const response = await post(server, payload, signedHeader(payload, LIVE_SECRET));
@@ -548,7 +660,11 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
       expect(response.status).toBe(400);
       expect(fake.users.length).toBe(0);
       expect(fake.stripeEvents.length).toBe(0);
-      expect(errLines.some((line) => line.includes("cross-mode"))).toBe(true);
+      // Since 2026-11-19 the fail-closed gate fires before the cross-mode check,
+      // so the refusal is logged as live-only rather than as a contradiction.
+      expect(
+        errLines.some((line) => line.includes("cross-mode") || line.includes("live events only")),
+      ).toBe(true);
     },
   );
 
@@ -568,28 +684,65 @@ describe("A1/A3 webhook serving layer (real dispatch over HTTP)", () => {
   );
 
   test(
-    "GAP(A3) the mode check rejects only a contradiction — test-secret + livemode:false (the " +
-      "test-mode battery's shape) and live-secret + livemode:true both still apply",
+    "FAIL-CLOSED (2026-11-19): with both secrets configured, live-secret + livemode:true applies " +
+      "and test-secret + livemode:false (the test-mode battery's shape) is REFUSED",
     async () => {
       setSecrets(LIVE_SECRET, TEST_SECRET);
 
-      const live = servingEvent({ id: "evt_audit_mode_ok_1", livemode: true });
+      // D3 fixture: two accounts, each signed in before paying with its own
+      // reference — the mode check applies both, provisioning nothing.
+      const [liveToken] = await seedAccountWithReferences(EMAIL, 1);
+      const [testToken] = await seedAccountWithReferences("second-audit@example.com", 1);
+      const live = servingEvent({ id: "evt_audit_mode_ok_1", livemode: true, token: liveToken });
       expect((await post(server, live, signedHeader(live, LIVE_SECRET))).status).toBe(200);
 
-      const testMode = servingEvent({ id: "evt_audit_mode_ok_2", livemode: false, email: "second-audit@example.com" });
-      expect((await post(server, testMode, signedHeader(testMode, TEST_SECRET))).status).toBe(200);
+      // #15: the exact shape that granted production Pro to a test-mode
+      // checkout before 2026-11-19 — a test-mode event with no opt-in — must
+      // never apply again: refused, nothing recorded, no account provisioned,
+      // the second account's entitlement untouched.
+      const testMode = servingEvent({
+        id: "evt_audit_mode_ok_2",
+        livemode: false,
+        email: "second-audit@example.com",
+        customer: "cus_audit_2",
+        subscription: "sub_audit_2",
+      });
+      expect((await post(server, testMode, signedHeader(testMode, TEST_SECRET))).status).toBe(400);
       expect(fake.users.length).toBe(2);
+      expect(fake.users.some((u) => u.email === "second-audit@example.com" && u.is_pro)).toBe(false);
+
+      // D3 (union with #15): with the explicit local opt-in the second
+      // account's own reference grants on a test-mode round — the entitlement
+      // lands on the reference's account, provisioning nothing.
+      process.env.STRIPE_ALLOW_TEST_EVENTS = "1";
+      try {
+        const optInMode = servingEvent({
+          id: "evt_audit_mode_ok_3",
+          livemode: false,
+          email: "second-audit@example.com",
+          token: testToken,
+          customer: "cus_audit_2",
+          subscription: "sub_audit_2",
+        });
+        expect((await post(server, optInMode, signedHeader(optInMode, TEST_SECRET))).status).toBe(200);
+        expect(fake.users.length).toBe(2);
+        expect(fake.users.some((u) => u.email === "second-audit@example.com" && u.is_pro)).toBe(true);
+      } finally {
+        delete process.env.STRIPE_ALLOW_TEST_EVENTS;
+      }
     },
   );
 
   test(
-    "GAP(A3) a payload with NO livemode flag is not a contradiction: real Stripe envelopes always " +
-      "carry the flag, and absence cannot be judged either way",
+    "FAIL-CLOSED (2026-11-19): a payload with NO livemode flag is refused — absence is not evidence " +
+      "of live mode, so it fails closed rather than open",
     async () => {
-      const payload = servingEvent({ id: "evt_audit_noflag" });
+      const [token] = await seedAccountWithReferences(EMAIL, 1);
+      const payload = servingEvent({ id: "evt_audit_noflag", token });
       const response = await post(server, payload, signedHeader(payload, LIVE_SECRET));
-      expect(response.status).toBe(200);
-      expect(fake.users[0]?.is_pro).toBe(true);
+      expect(response.status).toBe(400);
+      expect(fake.users[0]?.is_pro ?? false).toBe(false);
+      expect(fake.stripeEvents.length).toBe(0);
     },
   );
 });

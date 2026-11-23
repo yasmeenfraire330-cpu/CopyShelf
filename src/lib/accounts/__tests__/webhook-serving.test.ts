@@ -5,6 +5,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:tes
 
 import { FakeDb } from "./fake-db";
 import { STRIPE_WEBHOOK_PATH, setWebhookDatabaseForTests } from "../stripe-webhook";
+import { issuePurchaseReference } from "../purchases";
+import { setCopyShelfPricesForTests, type AllowlistedPrice } from "../prices";
 // The real serving-layer dispatch. serve.ts only binds port 3000 when it is the
 // entry point (import.meta.main), so importing it here starts no server — the
 // tests bind the same exported `handleRequest` on their own ephemeral port.
@@ -31,6 +33,10 @@ import { handleRequest } from "../../../../serve";
 const SECRET = "whsec_serving_regression_not_a_real_one";
 const ACCOUNT_EMAIL = "serving-regression@example.com";
 
+const TEST_PRICES: Record<string, AllowlistedPrice> = {
+  price_test_monthly: { product: "prod_test_pro", amount: 1200, currency: "usd" },
+};
+
 /** Stripe's signature header: HMAC over `${timestamp}.${payload}` (T-round pattern). */
 function signedPayload(payload: string, secret: string = SECRET, timestamp?: number): string {
   const t = timestamp ?? Math.floor(Date.now() / 1000);
@@ -42,6 +48,10 @@ const VALID_EVENT = JSON.stringify({
   id: "evt_serving_valid",
   type: "checkout.session.completed",
   created: Math.floor(Date.now() / 1000),
+  // Since 2026-11-19 the endpoint is live-only: a real Stripe envelope always
+  // carries `livemode`, and the handler refuses anything that is not exactly
+  // true. Fixtures must therefore say which mode they are.
+  livemode: true,
   data: {
     object: {
       object: "checkout.session",
@@ -120,9 +130,36 @@ afterAll(() => {
   else process.env.STRIPE_TEST_WEBHOOK_SECRET = savedTestSecret;
 });
 
-/** A validly-signed subscription checkout for the account `seededAccount` created. */
-function signedValidDelivery(): string {
-  return signedPayload(VALID_EVENT);
+/**
+ * D3 fixture: the same checkout shape carrying a purchase reference and the
+ * allowlisted price — the payload that actually grants through the serving path.
+ */
+function validDeliveryWithReference(token: string): { payload: string; header: string } {
+  const event = {
+    id: "evt_serving_valid",
+    type: "checkout.session.completed",
+    created: Math.floor(Date.now() / 1000),
+    // #15 fail-closed gate: the endpoint applies live events only, so the
+    // delivery must carry livemode: true to be processed at all.
+    livemode: true,
+    data: {
+      object: {
+        object: "checkout.session",
+        mode: "subscription",
+        status: "complete",
+        payment_status: "paid",
+        customer_details: { email: ACCOUNT_EMAIL },
+        customer: "cus_serving_regression",
+        subscription: "sub_serving_regression",
+        amount_total: 1200,
+        currency: "usd",
+        line_items: { data: [{ price: { id: "price_test_monthly" } }] },
+        client_reference_id: token,
+      },
+    },
+  };
+  const payload = JSON.stringify(event);
+  return { payload, header: signedPayload(payload) };
 }
 
 function seededAccount(): void {
@@ -229,8 +266,14 @@ describe("BUG-1 webhook serving path (serve.ts dispatch)", () => {
 
   test("a valid signed delivery is processed normally", async () => {
     seededAccount();
+    setCopyShelfPricesForTests(TEST_PRICES);
+    // D3: the account signed in before paying; the delivery carries the
+    // purchase reference issued to it and the allowlisted price.
+    const issued = await issuePurchaseReference(fake.sql, String(fake.users[0]!.id));
+    if (!issued.ok) throw new Error(`reference issue failed: ${issued.code}`);
 
-    const response = await postEvent(server, VALID_EVENT, signedValidDelivery());
+    const delivery = validDeliveryWithReference(issued.token);
+    const response = await postEvent(server, delivery.payload, delivery.header);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(JSON.stringify({ received: true }));
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
@@ -240,5 +283,6 @@ describe("BUG-1 webhook serving path (serve.ts dispatch)", () => {
     expect(fake.users[0]?.is_pro).toBe(true);
     expect(fake.users[0]?.stripe_subscription_id).toBe("sub_serving_regression");
     expect(logLines.some((line) => line.includes("applied checkout.session.completed"))).toBe(true);
+    setCopyShelfPricesForTests(null);
   });
 });

@@ -5,6 +5,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { ExampleOutput } from "~/components/ExampleOutput";
 import { Generator } from "~/components/Generator";
 import { AccountMenu } from "~/components/AccountMenu";
+import { CheckoutButton } from "~/components/CheckoutButton";
 import { GUIDES } from "~/lib/guides";
 import { SITE_URL, socialMeta } from "~/lib/social";
 import { currentUser, type SessionState } from "~/lib/accounts/server";
@@ -623,17 +624,15 @@ function Home() {
                       Checking your plan…
                     </button>
                   ) : paymentLinkUrl ? (
-                    <a
-                      href={paymentLinkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <CheckoutButton
+                      plan="monthly"
                       className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
                     >
                       Get CopyShelf Pro
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="h-4 w-4" aria-hidden>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M13 6l6 6-6 6" />
                       </svg>
-                    </a>
+                    </CheckoutButton>
                   ) : (
                     <>
                       <button
@@ -653,20 +652,21 @@ function Home() {
                     </>
                   )}
                   {proPlanAction === "buy" && yearlyLinkUrl && paymentLinkUrl && (
-                    <a
-                      href={yearlyLinkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <CheckoutButton
+                      plan="yearly"
                       className="mt-2 inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600/30 px-5 py-2.5 text-sm font-semibold text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:border-emerald-400/40 dark:text-emerald-300 dark:hover:bg-emerald-500/10"
                     >
                       Prefer yearly? $120/year — 2 months free
-                    </a>
+                    </CheckoutButton>
                   )}
                   <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
                     Checkout happens on Stripe's own hosted page; you're sent back here after
-                    paying. One tip: <a href="/signup" className="underline decoration-dotted underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-300">sign up</a> with
-                    the same email you pay with — that's how your purchase links to your account
-                    and unlocks saved history.
+                    paying. One tip:{" "}
+                    <a href="/signin" className="underline decoration-dotted underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-300">
+                      sign in
+                    </a>{" "}
+                    first — checkout is opened for your account, and that's how your purchase
+                    attaches to it and unlocks saved history.
                   </p>
                 </div>
               </div>

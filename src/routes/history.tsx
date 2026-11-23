@@ -4,6 +4,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { AccountMenu } from "~/components/AccountMenu";
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
+import { CheckoutButton } from "~/components/CheckoutButton";
 import { getBillingStatus } from "~/lib/billing";
 import { SITE_URL, socialMeta } from "~/lib/social";
 import {
@@ -243,14 +244,12 @@ function HistoryPage() {
             </p>
             <div className="mt-4 flex flex-col items-start gap-2 sm:flex-row">
               {paymentLinkUrl ? (
-                <a
-                  href={paymentLinkUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <CheckoutButton
+                  plan="monthly"
                   className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
                 >
                   Get CopyShelf Pro — $12/month
-                </a>
+                </CheckoutButton>
               ) : (
                 <a
                   href="/#pricing"

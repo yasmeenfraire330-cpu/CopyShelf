@@ -1,22 +1,26 @@
 /**
- * QA helper for checkout→account provisioning — run from the site root with
- * DATABASE_URL in the environment. It exercises the webhook's no-account grant
- * branch directly against the real database (no Stripe charges, no test-mode
- * objects): a synthetic but correctly-shaped checkout.session.completed event
- * goes through the exact same applyStripeEvent the live webhook handler runs.
+ * QA helper for the D3 grant path — run from the site root with DATABASE_URL in
+ * the environment. It exercises the reference-bound checkout grant through the
+ * exact same applyStripeEvent the live webhook handler runs (no Stripe charges,
+ * no test-mode objects).
  *
- *   bun scripts/qa-provisioning.ts provision <email> [customerId] [subscriptionId]
+ *   bun scripts/qa-provisioning.ts grant <email> [customerId] [subscriptionId]
  *   bun scripts/qa-provisioning.ts cleanup <email> <eventId>
  *
- * `provision` prints what to verify by hand: the created user row (never the
- * password hash), the claim-token row, the claim link, and whether the claim
- * email actually went out through the real mail pipeline. `cleanup` removes
- * every trace: the account (cascades its claim token) and the recorded event,
- * so the production stripe_events log stays honest.
+ * D3 (2026-11-19): there is NO pay-before-signup provisioning any more — a
+ * grant requires an account that signed in first and holds a purchase
+ * reference. `grant` issues a reference to the EXISTING account (the issuer
+ * refuses a Pro account), then applies a correctly-shaped checkout event
+ * carrying it. With the shipped PLACEHOLDER allowlist every grant is REFUSED
+ * (price_not_allowlisted) — that is the fail-closed rule working; a real grant
+ * can only be observed once the owner sets the two live price ids in
+ * src/lib/accounts/prices.ts. `cleanup` removes every trace (the account
+ * cascades its references and purchases) and the recorded events.
  */
 import { sql } from "../src/db";
 import { applyStripeEvent } from "../src/lib/accounts/stripe-webhook";
-import { sendClaimAccountEmail } from "../src/lib/accounts/mail";
+import { issuePurchaseReference } from "../src/lib/accounts/purchases";
+import { allowlistIsConfigured, COPY_SHELF_PRICES } from "../src/lib/accounts/prices";
 import type { Row, Sql } from "../src/lib/accounts/types";
 
 // Test-mode notice: STRIPE_TEST_SECRET_KEY (sk_test_…) present means the Stripe
@@ -29,11 +33,11 @@ const db = sql() as unknown as Sql;
 
 const [command, emailRaw, customerIdArg, subscriptionIdArg] = process.argv.slice(2);
 const email = (emailRaw ?? "").trim().toLowerCase();
-const eventId = `evt_qa_provisioning_${Math.floor(Date.now() / 1000)}`;
+const eventId = `evt_qa_grant_${Math.floor(Date.now() / 1000)}`;
 
 if (!command || !email) {
-  console.error("usage: qa-provisioning.ts provision <email> [customerId] [subscriptionId]");
-  console.error("       qa-provisioning.ts cleanup  <email> <eventId>");
+  console.error("usage: qa-provisioning.ts grant <email> [customerId] [subscriptionId]");
+  console.error("       qa-provisioning.ts cleanup <email> <eventId>");
   process.exit(1);
 }
 
@@ -50,24 +54,46 @@ if (command === "cleanup") {
     ? await db<Row>`delete from stripe_events where event_id = ${evtId} returning event_id`
     : [];
   console.log(
-    `cleanup: deleted ${String(removedUsers.length)} account row(s) for ${email}, ${String(removedEvents.length)} stripe_events row(s)${evtId ? ` (${evtId})` : ""}`,
+    `cleanup: deleted ${String(removedUsers.length)} account row(s) for ${email} (purchase_references and purchases cascade), ${String(removedEvents.length)} stripe_events row(s)${evtId ? ` (${evtId})` : ""}`,
   );
   process.exit(0);
 }
 
-if (command !== "provision") {
+if (command !== "grant") {
   console.error("unknown command");
   process.exit(1);
 }
 
-if (existing.length > 0) {
+const user = existing[0];
+if (!user) {
   console.error(
-    `an account already exists for ${email} (id=${String(existing[0]?.id)}) — delete it first (scripts/qa-accounts.ts delete) so the NO-ACCOUNT branch is exercised`,
+    `no account for ${email} — under D3 a grant requires the account to exist (sign-in before payment). Create it via sign-up first.`,
+  );
+  process.exit(1);
+}
+if (user.is_pro === true) {
+  console.error(
+    `the account for ${email} is already Pro (id=${String(user.id)}) — the reference issuer refuses a Pro account (duplicate checkouts are prevented at issue time).`,
   );
   process.exit(1);
 }
 
-/** The synthetic-but-real-shaped event: completed, paid, email + ids attached. */
+const allowlistConfigured = allowlistIsConfigured();
+console.log(`allowlist: ${allowlistConfigured ? "configured" : "PLACEHOLDER/UNCONFIGURED — every grant is refused (fail closed)"}`);
+
+const issued = await issuePurchaseReference(db, String(user.id));
+if (!issued.ok) {
+  console.error(`reference issue failed: ${issued.code}`);
+  process.exit(1);
+}
+console.log(`reference: issued for account ${String(user.id)} (hash stored, 24h TTL)`);
+
+/** The allowlisted price the event names — the shipped map until the owner replaces it. */
+const allowlisted = Object.entries(COPY_SHELF_PRICES)[0];
+const priceId = allowlistConfigured ? allowlisted[0] : "price_test_monthly";
+const amount = allowlistConfigured ? allowlisted[1].amount : 1200;
+
+/** The synthetic-but-real-shaped event: completed, paid, reference + price attached. */
 const event = {
   id: eventId,
   created: Math.floor(Date.now() / 1000),
@@ -80,52 +106,36 @@ const event = {
       customer_details: { email },
       customer: customerIdArg || "cus_qa_provisioning",
       subscription: subscriptionIdArg || "sub_qa_provisioning",
+      amount_total: amount,
+      currency: "usd",
+      line_items: { data: [{ price: { id: priceId } }] },
+      client_reference_id: issued.token,
     },
   },
 };
 
-/** Hand the email to the REAL mail pipeline, recording the outcome either way. */
-let mailOutcome = "not attempted";
-const e2eMailer = async (args: { to: string; claimLink: string }): Promise<void> => {
-  try {
-    await sendClaimAccountEmail(args);
-    mailOutcome = "SENT via the real mail pipeline";
-  } catch (error) {
-    mailOutcome = `FAILED (contained): ${error instanceof Error ? error.message : String(error)}`;
-  }
-};
-
-const result = await applyStripeEvent(db, event, e2eMailer);
+const result = await applyStripeEvent(db, event);
 if (!result.ok) {
   console.error(`applyStripeEvent failed: ${result.reason}`);
   process.exit(1);
+}
+
+console.log(`event id:       ${eventId}`);
+console.log(`webhook result: applied=${String(result.applied)} matched=${String(result.matched)} note=${result.note ?? "(none)"}`);
+if (!result.applied && result.note === "price_not_allowlisted") {
+  console.log(
+    "(expected with the placeholder allowlist: the reference is refused and burned. Re-run after the owner sets the live price ids.)",
+  );
 }
 
 const userRows = await db<Row>`
   select id, email, is_pro, stripe_customer_id, stripe_subscription_id, created_at
     from users where lower(email) = ${email} limit 1
 `;
-const user = userRows[0];
-const tokenRows = user
-  ? await db<Row>`
-      select user_id, expires_at from password_resets where user_id = ${user.id}
-    `
-  : [];
-
-console.log(`event id:       ${eventId}`);
-console.log(`webhook result: applied=${String(result.applied)} matched=${String(result.matched)} provisioned=${String(result.provisioned === true)}`);
-if (user) {
-  console.log(`(a) user row:    id=${String(user.id)} email=${String(user.email)} is_pro=${String(user.is_pro)} stripe_customer_id=${String(user.stripe_customer_id)} stripe_subscription_id=${String(user.stripe_subscription_id)}`);
+const after = userRows[0];
+if (after) {
+  console.log(`account:     id=${String(after.id)} is_pro=${String(after.is_pro)} stripe_customer_id=${String(after.stripe_customer_id)} stripe_subscription_id=${String(after.stripe_subscription_id)}`);
 } else {
-  console.log("(a) user row:    NONE (provisioning did not create an account)");
-}
-const claimSummary =
-  tokenRows.length === 1
-    ? `1 row, expires_at=${String(tokenRows[0]?.expires_at)}`
-    : `${String(tokenRows.length)} rows (expected 1)`;
-console.log(`(b) claim token: ${claimSummary}`);
-console.log(`(c) claim email: ${mailOutcome}`);
-if (result.provisioned) {
-  console.log(`(d) claim link:  ${result.claimLink ?? "(none)"}`);
+  console.log("account:     NONE (no account was provisioned — under D3 a payment never creates one)");
 }
 process.exit(0);

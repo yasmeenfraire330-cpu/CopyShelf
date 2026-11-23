@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
+import { CheckoutButton } from "~/components/CheckoutButton";
 import { getBillingStatus } from "~/lib/billing";
 import {
   generateCopy,
@@ -157,17 +158,15 @@ function UpgradePanel({
         CopyShelf Pro — $12/month: unlimited reasonable use + saved history.
       </p>
       {paymentLinkUrl ? (
-        <a
-          href={paymentLinkUrl}
-          target="_blank"
-          rel="noopener noreferrer"
+        <CheckoutButton
+          plan="monthly"
           className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
         >
           Upgrade to CopyShelf Pro
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="h-4 w-4" aria-hidden>
             <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M13 6l6 6-6 6" />
           </svg>
-        </a>
+        </CheckoutButton>
       ) : (
         <>
           <button
@@ -187,7 +186,8 @@ function UpgradePanel({
         </>
       )}
       <p className="mt-3 text-xs leading-relaxed text-emerald-900/80 dark:text-emerald-100/80">
-        Pay with the same email you signed up with so Pro attaches to this account.
+        Checkout opens for your signed-in account — that's how Pro attaches to it. If you're signed
+        out, we'll take you to sign in first.
       </p>
     </div>
   );

@@ -1,11 +1,28 @@
 import { createServerFn } from "@tanstack/react-start";
 
 import { db, isDatabaseConfigured } from "~/lib/accounts/db";
-import { accountCapFailure, resolveGenerationAllowance } from "~/lib/accounts/quota";
+import {
+  accountCapFailure,
+  resolveGenerationAllowance,
+} from "~/lib/accounts/quota";
 import { saveGeneration } from "~/lib/accounts/save";
 import { resolveSessionUser } from "~/lib/accounts/server";
-import { limitMessage, reserveGenerationSlot, reserveSiteSlot } from "~/lib/rate-limit";
-import { TONES, type CopyBlocks, type GenerationInput, type ToneId } from "~/lib/tones";
+import {
+  type ModelReply,
+  runGenerationAttempts,
+  wordCount,
+} from "~/lib/generation-core";
+import {
+  limitMessage,
+  reserveGenerationSlot,
+  reserveSiteSlot,
+} from "~/lib/rate-limit";
+import {
+  TONES,
+  type CopyBlocks,
+  type GenerationInput,
+  type ToneId,
+} from "~/lib/tones";
 
 /**
  * CopyShelf generation layer.
@@ -17,9 +34,12 @@ import { TONES, type CopyBlocks, type GenerationInput, type ToneId } from "~/lib
  * There is deliberately no fallback copy: if the model is unreachable or not
  * configured, the caller gets a typed error and the UI says so plainly.
  *
- * Client-safe constants and data shapes (`TONES`, tone/input/copy-block types)
- * live in `~/lib/tones` — client components import them from there, never from
- * this module, whose import graph is server-only.
+ * Whether a model reply deserves to ship is decided in `~/lib/generation-core`
+ * (format gate + post-generation fact check + the single-retry loop); this
+ * module keeps the I/O around it. Client-safe constants and data shapes
+ * (`TONES`, tone/input/copy-block types) live in `~/lib/tones` — client
+ * components import them from there, never from this module, whose import
+ * graph is server-only.
  */
 
 export type GenerationSuccess = {
@@ -59,12 +79,7 @@ export type GenerationResult = GenerationSuccess | GenerationFailure;
 export type ConfigStatus = { configured: boolean };
 
 const DEFAULT_MODEL = "gpt-4o-mini";
-const MAX_ATTEMPTS = 2; // one initial call plus one retry
 const REQUEST_TIMEOUT_MS = 90_000;
-const DESCRIPTION_MIN_WORDS = 100;
-const DESCRIPTION_MAX_WORDS = 150;
-const TITLE_MAX = 60;
-const META_MAX = 155;
 
 const TONE_BRIEF: Record<ToneId, string> = {
   confident:
@@ -126,106 +141,6 @@ function resolveChatUrl(rawEndpoint: string): string {
   return `${base}/v1/chat/completions`;
 }
 
-function wordCount(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
-}
-
-/** Cut to `limit` characters without slicing a word in half where possible. */
-function clampText(text: string, limit: number): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  if (clean.length <= limit) return clean;
-  const hard = clean.slice(0, limit);
-  const lastSpace = hard.lastIndexOf(" ");
-  const cut = lastSpace > limit * 0.6 ? hard.slice(0, lastSpace) : hard;
-  return cut.replace(/[\s,;:.\-–—]+$/, "").trim();
-}
-
-function coerceBullets(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  const items = value
-    .map((item) => {
-      if (typeof item === "string") return item;
-      if (item && typeof item === "object" && "text" in item) {
-        const text = (item as { text: unknown }).text;
-        if (typeof text === "string") return text;
-      }
-      return "";
-    })
-    .map((item) => item.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").replace(/\s+/g, " ").trim())
-    .filter((item) => item.length > 0);
-  if (items.length < 5) return null;
-  return items.slice(0, 5);
-}
-
-/** Pull the first JSON object out of a model reply (tolerates fences/preamble). */
-function extractJson(raw: string): unknown {
-  const text = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/```\s*$/i, "")
-    .trim();
-  try {
-    return JSON.parse(text);
-  } catch {
-    const start = text.indexOf("{");
-    const end = text.lastIndexOf("}");
-    if (start === -1 || end <= start) return null;
-    try {
-      return JSON.parse(text.slice(start, end + 1));
-    } catch {
-      return null;
-    }
-  }
-}
-
-type ParsedCopy =
-  | { ok: true; copy: CopyBlocks }
-  | { ok: false; problem: string };
-
-function parseCopy(raw: string): ParsedCopy {
-  const data = extractJson(raw);
-  if (!data || typeof data !== "object") {
-    return { ok: false, problem: "reply was not a JSON object" };
-  }
-  const record = data as Record<string, unknown>;
-  const titleRaw = typeof record.title === "string" ? record.title : "";
-  const descriptionRaw = typeof record.description === "string" ? record.description : "";
-  const metaRaw =
-    typeof record.metaDescription === "string"
-      ? record.metaDescription
-      : typeof record.meta_description === "string"
-        ? record.meta_description
-        : "";
-  const bullets = coerceBullets(record.bullets);
-
-  if (!titleRaw.trim()) return { ok: false, problem: "missing title" };
-  if (!bullets) return { ok: false, problem: "bullets were not exactly 5 usable lines" };
-  if (!descriptionRaw.trim()) return { ok: false, problem: "missing description" };
-  if (!metaRaw.trim()) return { ok: false, problem: "missing metaDescription" };
-
-  const description = descriptionRaw
-    .replace(/\r\n/g, "\n")
-    .split(/\n{2,}/)
-    .map((paragraph) => paragraph.replace(/\s+/g, " ").trim())
-    .filter(Boolean)
-    .join("\n\n");
-
-  const words = wordCount(description);
-  if (words < DESCRIPTION_MIN_WORDS || words > DESCRIPTION_MAX_WORDS) {
-    return { ok: false, problem: `description was ${String(words)} words` };
-  }
-
-  return {
-    ok: true,
-    copy: {
-      title: clampText(titleRaw, TITLE_MAX),
-      bullets,
-      description,
-      metaDescription: clampText(metaRaw, META_MAX),
-    },
-  };
-}
-
 function buildUserMessage(input: GenerationInput): string {
   const lines = [
     `Product name: ${input.productName}`,
@@ -258,7 +173,9 @@ function parseInput(raw: unknown): GenerationInput {
 
   if (!productName) throw new Error("Add the product name first.");
   if (rawNotes.length < 15) {
-    throw new Error("Add a bit more detail in the product notes (a few words about what it is).");
+    throw new Error(
+      "Add a bit more detail in the product notes (a few words about what it is).",
+    );
   }
   if (!TONE_IDS.includes(tone)) throw new Error("Pick a tone.");
 
@@ -271,8 +188,6 @@ function parseInput(raw: unknown): GenerationInput {
     includeWords: asText(record.includeWords, 200),
   };
 }
-
-type ModelReply = { content: string } | { error: string };
 
 async function callModel(args: {
   endpoint: string;
@@ -303,9 +218,14 @@ async function callModel(args: {
   } catch (error) {
     const name = error instanceof Error ? error.name : "Error";
     if (name === "TimeoutError" || name === "AbortError") {
-      return { error: "The writing service took too long to answer. Please try again." };
+      return {
+        error: "The writing service took too long to answer. Please try again.",
+      };
     }
-    return { error: "We couldn't reach the writing service. Please try again in a moment." };
+    return {
+      error:
+        "We couldn't reach the writing service. Please try again in a moment.",
+    };
   }
 
   if (!response.ok) {
@@ -314,27 +234,43 @@ async function callModel(args: {
       `[copyshelf] model request failed: ${String(response.status)} ${detail.slice(0, 300)}`,
     );
     if (response.status === 401 || response.status === 403) {
-      return { error: "We couldn't sign in to our writing service, so nothing was generated." };
+      return {
+        error:
+          "We couldn't sign in to our writing service, so nothing was generated.",
+      };
     }
     if (response.status === 429) {
-      return { error: "The writing service is busy right now. Give it a moment and try again." };
+      return {
+        error:
+          "The writing service is busy right now. Give it a moment and try again.",
+      };
     }
-    return { error: "The writing service had a problem, so nothing was generated. Please try again." };
+    return {
+      error:
+        "The writing service had a problem, so nothing was generated. Please try again.",
+    };
   }
 
   let payload: unknown;
   try {
     payload = await response.json();
   } catch {
-    return { error: "The writing service sent something we couldn't read. Please try again." };
+    return {
+      error:
+        "The writing service sent something we couldn't read. Please try again.",
+    };
   }
 
   const choices = (payload as { choices?: unknown }).choices;
-  const first = Array.isArray(choices) ? (choices[0] as Record<string, unknown> | undefined) : undefined;
+  const first = Array.isArray(choices)
+    ? (choices[0] as Record<string, unknown> | undefined)
+    : undefined;
   const message = first?.message as { content?: unknown } | undefined;
   const content = typeof message?.content === "string" ? message.content : "";
   if (!content.trim()) {
-    return { error: "The writing service returned an empty reply. Please try again." };
+    return {
+      error: "The writing service returned an empty reply. Please try again.",
+    };
   }
   return { content };
 }
@@ -350,7 +286,10 @@ async function callerKey(): Promise<string> {
     const ip = getRequestIP({ xForwardedFor: true });
     return ip?.trim() || "unknown";
   } catch (error) {
-    console.error("[copyshelf] could not read caller address for rate limiting", error);
+    console.error(
+      "[copyshelf] could not read caller address for rate limiting",
+      error,
+    );
     return "unknown";
   }
 }
@@ -407,7 +346,11 @@ export const generateCopy = createServerFn({ method: "POST" })
           `[copyshelf] generation refused by site-wide limit (wait=${String(siteDecision.retryAfterMinutes)}m)`,
         );
         await setRefusalStatus(429);
-        return { ok: false, code: "rate_limited", message: limitMessage(siteDecision) };
+        return {
+          ok: false,
+          code: "rate_limited",
+          message: limitMessage(siteDecision),
+        };
       }
     } else {
       const visitor = await callerKey();
@@ -417,7 +360,11 @@ export const generateCopy = createServerFn({ method: "POST" })
           `[copyshelf] generation refused by rate limit (scope=${decision.scope}, wait=${String(decision.retryAfterMinutes)}m)`,
         );
         await setRefusalStatus(429);
-        return { ok: false, code: "rate_limited", message: limitMessage(decision) };
+        return {
+          ok: false,
+          code: "rate_limited",
+          message: limitMessage(decision),
+        };
       }
     }
 
@@ -426,7 +373,9 @@ export const generateCopy = createServerFn({ method: "POST" })
 
     if (!endpoint || !apiKey) {
       // Detail stays in the server log; the browser gets plain, non-technical wording.
-      console.error("[copyshelf] generate called without model credentials configured");
+      console.error(
+        "[copyshelf] generate called without model credentials configured",
+      );
       return {
         ok: false,
         code: "not_configured",
@@ -437,44 +386,42 @@ export const generateCopy = createServerFn({ method: "POST" })
 
     const model = resolveModel();
     const baseMessage = buildUserMessage(data);
-    let userMessage = baseMessage;
-    let lastProblem = "";
 
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      const reply = await callModel({ endpoint, apiKey, model, userMessage });
-      if ("error" in reply) {
-        return { ok: false, code: "model_error", message: reply.error };
-      }
+    // The validation path (format gate, post-generation fact check, one retry,
+    // safe failure) lives in ~/lib/generation-core and is unit-tested there.
+    // The loop only ever hands back copy that passed both gates, so failing
+    // copy can never reach the user; nothing is saved for a rejected attempt,
+    // so a rejected attempt never counts against the account's daily cap.
+    const outcome = await runGenerationAttempts({
+      baseMessage,
+      productName: data.productName,
+      category: data.category || undefined,
+      rawNotes: data.rawNotes,
+      call: (userMessage) =>
+        callModel({ endpoint, apiKey, model, userMessage }),
+      // Saved for signed-in merchants only, and only after a validated success.
+      // saveGeneration never throws: a storage problem must not cost the
+      // merchant the copy that is already on its way to their screen.
+      onSave: account
+        ? (copy) => saveGeneration(db, account.id, data, copy)
+        : undefined,
+    });
 
-      const parsed = parseCopy(reply.content);
-      if (parsed.ok) {
-        // Saved for signed-in merchants only, and only after a validated success.
-        // saveGeneration never throws: a storage problem must not cost the
-        // merchant the copy that is already on its way to their screen.
-        if (account) {
-          await saveGeneration(db, account.id, data, parsed.copy);
-        }
-        return {
-          ok: true,
-          copy: parsed.copy,
-          analysis: {
-            model,
-            attempts: attempt,
-            descriptionWords: wordCount(parsed.copy.description),
-          },
-        };
-      }
-
-      lastProblem = parsed.problem;
-      console.warn(`[copyshelf] attempt ${String(attempt)} rejected: ${parsed.problem}`);
-      // One clean retry with the requirements restated, rather than shipping
-      // off-spec copy or calling the merchant's input at fault.
-      userMessage = `${baseMessage}\n\nYour previous reply could not be used (${parsed.problem}). Reply again with ONLY the JSON object: exactly 5 bullets, a description of ${String(DESCRIPTION_MIN_WORDS)}-${String(DESCRIPTION_MAX_WORDS)} words, a title of at most ${String(TITLE_MAX)} characters and a meta description of at most ${String(META_MAX)} characters.`;
+    if (outcome.ok) {
+      return {
+        ok: true,
+        copy: outcome.copy,
+        analysis: {
+          model,
+          attempts: outcome.attempts,
+          descriptionWords: wordCount(outcome.copy.description),
+        },
+      };
     }
-
-    return {
-      ok: false,
-      code: "bad_output",
-      message: `The model's reply didn't match the required format (${lastProblem}). Try generating again — rewording the notes slightly usually helps.`,
-    };
+    if (outcome.kind === "model_error") {
+      return { ok: false, code: "model_error", message: outcome.message };
+    }
+    // Safe failure for both rejection reasons; the message distinguishes a
+    // format problem from notes too thin to support honest copy (F1).
+    return { ok: false, code: "bad_output", message: outcome.message };
   });
