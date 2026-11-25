@@ -44,7 +44,7 @@ export const STALE_CLAIM_MS = 10 * 60 * 1000;
 
 /** Visitor-facing copy for an account whose one free generation is used. */
 export const FREE_CREDIT_SPENT_MESSAGE =
-  "You've used your 1 free generation per account. CopyShelf Pro gives you 500 generations a day plus saved history.";
+  "You've used your one free generation. New Pro purchases are paused. You can still view your saved result in History.";
 
 /** Visitor-facing copy while this account's generation is still running. */
 export const FREE_CREDIT_BUSY_MESSAGE =
@@ -212,12 +212,17 @@ async function insertClaim(db: Sql, userId: string): Promise<FreeCreditClaim | n
  * id, so a late settle can never touch a claim the stale-reclaim handed to a
  * newer request — and unlike a timestamp comparison, an id matches exactly
  * however the driver renders timestamps.
+ *
+ * Returns whether the settle statement actually ran. `false` (a database
+ * error) means the caller cannot know the claim's fate, so a failure settle
+ * must never be reported as "the credit is still there" on that strength —
+ * the caller reports the credit as unknown instead (fail closed).
  */
 export async function settleFreeGeneration(
   db: Sql,
   claim: FreeCreditClaim,
   outcome: "success" | "failure",
-): Promise<void> {
+): Promise<boolean> {
   try {
     if (outcome === "success") {
       await db<Row>`
@@ -231,11 +236,13 @@ export async function settleFreeGeneration(
         where id = ${claim.id}
       `;
     }
+    return true;
   } catch (error) {
     // Never turn a settle problem into a visitor-facing error: on failure the
     // claim surfaces as busy until the stale window reclaims it; on success
     // the saved generation row already records the spend.
     console.error("[copyshelf] could not settle the free-generation claim", error);
+    return false;
   }
 }
 

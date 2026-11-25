@@ -131,7 +131,7 @@ const HOME_FAQS = [
   {
     question: "What does Pro cost?",
     answer:
-      "$12 a month, or $120 a year (two months free). Pro adds saved history on your account and a far higher daily allowance — 500 generations a day. Checkout runs on Stripe's own hosted page.",
+      "$12 a month, or $120 a year (two months free). Pro raises your account to 500 generations a day for unlimited reasonable use, and keeps every generation in History. History is on every account: a free account keeps the one result it generated. New Pro purchases are paused right now.",
   },
   {
     question: "Will it invent details about my product?",

@@ -99,7 +99,8 @@ const FAQS: { question: string; answer: ReactNode }[] = [
         </p>
         <p className="mt-3">
           The generator is the same on every tier — same four blocks, same length rules. What Pro
-          adds is saved history and the higher allowance.
+          adds is the higher allowance: 500 generations a day for unlimited reasonable use, and
+          every generation kept in History. A free account keeps the one result it generated.
         </p>
       </>
     ),
@@ -110,8 +111,8 @@ const FAQS: { question: string; answer: ReactNode }[] = [
       <p>
         Yes — the free credit lives on an account, so CopyShelf asks you to sign in or create one
         (email + password) before generating. Creating it is free and no card is needed, and your
-        account gets 1 free generation. Signing in also saves every generation you make to your
-        account.
+        account gets 1 free generation. Signing in also saves that result, so you can reopen it in
+        History whenever you want.
       </p>
     ),
   },

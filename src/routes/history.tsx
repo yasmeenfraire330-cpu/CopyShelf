@@ -4,8 +4,6 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { AccountMenu } from "~/components/AccountMenu";
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
-import { CheckoutButton } from "~/components/CheckoutButton";
-import { getBillingStatus } from "~/lib/billing";
 import { SITE_URL, socialMeta } from "~/lib/social";
 import {
   listSavedGenerations,
@@ -141,7 +139,6 @@ function SavedItem({
 
 function HistoryPage() {
   const [result, setResult] = useState<SavedHistoryResult | null>(null);
-  const [paymentLinkUrl, setPaymentLinkUrl] = useState<string | null | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -156,23 +153,6 @@ function HistoryPage() {
       cancelled = true;
     };
   }, []);
-
-  // The upgrade button only links out; the payment link itself is read on demand.
-  useEffect(() => {
-    if (result && !result.ok && result.code === "pro_required") {
-      let cancelled = false;
-      getBillingStatus()
-        .then((next) => {
-          if (!cancelled) setPaymentLinkUrl(next.paymentLinkUrl);
-        })
-        .catch(() => {
-          if (!cancelled) setPaymentLinkUrl(null);
-        });
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [result]);
 
   return (
     <div className="min-h-dvh bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -227,42 +207,6 @@ function HistoryPage() {
                 className="inline-flex items-center justify-center rounded-xl border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/5"
               >
                 Create an account
-              </a>
-            </div>
-          </div>
-        )}
-
-        {result && !result.ok && result.code === "pro_required" && (
-          <div className="mt-8 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-6 dark:border-emerald-400/25 dark:bg-emerald-500/10">
-            <h2 className="text-lg font-semibold text-emerald-900 dark:text-emerald-200">
-              Saved history is part of CopyShelf Pro
-            </h2>
-            <p className="mt-2 max-w-xl text-sm leading-relaxed text-emerald-900/90 dark:text-emerald-100/90">
-              Your account works exactly as it does today — the generator and your daily allowance
-              don't change. What Pro adds is this page: everything you generate from then on is
-              saved to your account, ready to copy again, along with a far higher daily allowance.
-            </p>
-            <div className="mt-4 flex flex-col items-start gap-2 sm:flex-row">
-              {paymentLinkUrl ? (
-                <CheckoutButton
-                  plan="monthly"
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
-                >
-                  Get CopyShelf Pro — $12/month
-                </CheckoutButton>
-              ) : (
-                <a
-                  href="/#pricing"
-                  className="inline-flex items-center justify-center rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
-                >
-                  See CopyShelf Pro
-                </a>
-              )}
-              <a
-                href="/"
-                className="inline-flex items-center justify-center rounded-xl border border-emerald-600/30 px-5 py-2.5 text-sm font-semibold text-emerald-700 transition hover:bg-emerald-50 dark:border-emerald-400/40 dark:text-emerald-300 dark:hover:bg-emerald-500/10"
-              >
-                Back to the generator
               </a>
             </div>
           </div>

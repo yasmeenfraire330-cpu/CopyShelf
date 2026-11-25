@@ -280,7 +280,7 @@ describe("free generation credit (read-only allowance)", () => {
     if (spent.allowed) return;
     expect(spent.used).toBe(1);
     expect(spent.cap).toBe(1);
-    expect(spent.message).toContain("1 free generation per account");
+    expect(spent.message).toContain("one free generation");
   });
 
   test("a free account's credit counts generations ever, not per UTC day", async () => {
@@ -442,6 +442,6 @@ describe("pro allowance", () => {
     expect(refusal.allowed).toBe(false);
     if (refusal.allowed) return;
     expect(refusal.cap).toBe(1);
-    expect(refusal.message).toContain("1 free generation per account");
+    expect(refusal.message).toContain("one free generation");
   });
 });

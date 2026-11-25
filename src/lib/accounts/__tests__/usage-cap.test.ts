@@ -160,7 +160,7 @@ describe("accountCapFailure (the account-cap refusal on the wire)", () => {
     expect(refusal.isPro).toBe(false);
     expect(refusal.used).toBe(1);
     expect(refusal.cap).toBe(FREE_GENERATION_CAP);
-    expect(refusal.message).toContain("1 free generation per account");
+    expect(refusal.message).toContain("one free generation");
   });
 
   test("a Pro account's refusal is marked isPro so the UI shows no upgrade panel", () => {
@@ -192,7 +192,7 @@ describe("the allowance check the endpoint runs first", () => {
     expect(allowance.used).toBe(1);
     expect(allowance.cap).toBe(FREE_GENERATION_CAP);
     expect(allowance.reason).toBe("free_credit_spent");
-    expect(allowance.message).toContain("1 free generation per account");
+    expect(allowance.message).toContain("one free generation");
     // A spent credit never resets, so no "resets in" promise is made.
     expect(allowance.hoursUntilReset).toBeUndefined();
     expect(allowance.message).not.toContain("resets in");

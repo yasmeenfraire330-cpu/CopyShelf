@@ -95,7 +95,7 @@ describe("1 — first use: one generation succeeds, the second is refused", () =
     if (second.claimed) return;
     expect(second.reason).toBe("spent");
     expect(second.message).toBe(FREE_CREDIT_SPENT_MESSAGE);
-    expect(second.message).toContain("1 free generation per account");
+    expect(second.message).toContain("one free generation");
 
     // And the read-only gate the endpoint checks first says the same thing.
     const allowance = await resolveGenerationAllowance({ db: fake.sql, user });
@@ -104,7 +104,7 @@ describe("1 — first use: one generation succeeds, the second is refused", () =
     expect(allowance.reason).toBe("free_credit_spent");
     expect(allowance.used).toBe(1);
     expect(allowance.cap).toBe(FREE_GENERATION_CAP);
-    expect(allowance.message).toContain("1 free generation per account");
+    expect(allowance.message).toContain("one free generation");
     // Still exactly one generation row — the refusal wrote nothing.
     expect(fake.generations).toHaveLength(1);
   });
@@ -235,7 +235,7 @@ describe("5 — existing account with a prior successful generation is used up",
     expect(firstVisit.claimed).toBe(false);
     if (firstVisit.claimed) return;
     expect(firstVisit.reason).toBe("spent");
-    expect(firstVisit.message).toContain("1 free generation per account");
+    expect(firstVisit.message).toContain("one free generation");
 
     const state = await inspectFreeCredit(fake.sql, user.id);
     expect(state.credit).toBe("spent");

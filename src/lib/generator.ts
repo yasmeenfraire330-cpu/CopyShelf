@@ -13,6 +13,7 @@ import {
   FREE_CREDIT_RECLAIMED_MESSAGE,
   SIGNIN_REQUIRED_MESSAGE,
   type FreeCreditClaim,
+  type FreeCreditState,
 } from "~/lib/accounts/free-credit";
 import { saveGeneration } from "~/lib/accounts/save";
 import { resolveSessionUser } from "~/lib/accounts/server";
@@ -83,6 +84,18 @@ export type GenerationFailure = {
   used?: number;
   cap?: number;
   isPro?: boolean;
+  /**
+   * What the server can honestly say about a free account's one-generation
+   * credit after this failure. `released` — the attempt failed (model error,
+   * rejected output, timeout, not configured) and the claim was released, so
+   * the credit is genuinely still there. `spent` / `busy` — the refusal was a
+   * spent or busy refusal. `unknown` — the claim check or a database call
+   * errored, so the server cannot say. Absent on Pro failures and on
+   * refusals that never touched the credit (site-wide limit, sign-in): the
+   * client renders its "still available" line only on `released`, never on a
+   * missing field.
+   */
+  freeCredit?: "released" | "spent" | "busy" | "unknown";
 };
 
 export type GenerationResult = GenerationSuccess | GenerationFailure;
@@ -344,7 +357,9 @@ export const generateCopy = createServerFn({ method: "POST" })
     try {
       allowance = await resolveGenerationAllowance({ db, user: account });
     } catch (error) {
-      // Refuse rather than uncap when the allowance can't be checked.
+      // Refuse rather than uncap when the allowance can't be checked. For a
+      // free account this is the credit look itself, so the server cannot say
+      // whether the credit is there — unknown, never "released".
       console.error("[copyshelf] could not check account allowance", error);
       await setRefusalStatus(429);
       return {
@@ -352,6 +367,7 @@ export const generateCopy = createServerFn({ method: "POST" })
         code: "rate_limited",
         message:
           "We couldn't confirm your account's allowance just now, so nothing was generated. Please try again in a moment.",
+        freeCredit: account.isPro ? undefined : "unknown",
       };
     }
 
@@ -367,12 +383,16 @@ export const generateCopy = createServerFn({ method: "POST" })
           ok: false,
           code: "rate_limited",
           message: allowance.message,
+          freeCredit: "busy",
         };
       }
       console.warn(
         `[copyshelf] generation refused: account allowance reached (${String(allowance.used)}/${String(allowance.cap)})`,
       );
-      return accountCapFailure(allowance, account.isPro);
+      const refusal = accountCapFailure(allowance, account.isPro);
+      // A Pro refusal is its own 500/day abuse guard — the free-credit verdict
+      // does not apply. A free refusal here is a spent credit.
+      return account.isPro ? refusal : { ...refusal, freeCredit: "spent" };
     }
 
     // Free accounts claim their one credit atomically BEFORE any model call —
@@ -391,6 +411,7 @@ export const generateCopy = createServerFn({ method: "POST" })
           code: "rate_limited",
           message:
             "We couldn't confirm your account's free generation just now, so nothing was generated. Please try again in a moment.",
+          freeCredit: "unknown",
         };
       }
       if (!claim.claimed) {
@@ -399,23 +420,27 @@ export const generateCopy = createServerFn({ method: "POST" })
           console.warn(
             `[copyshelf] generation refused: free credit already spent (${String(account.email)})`,
           );
-          return accountCapFailure(
-            {
-              allowed: false,
-              mode: "account",
-              used: 1,
-              cap: 1,
-              message: claim.message,
-              reason: "free_credit_spent",
-            },
-            false,
-          );
+          return {
+            ...accountCapFailure(
+              {
+                allowed: false,
+                mode: "account",
+                used: 1,
+                cap: 1,
+                message: claim.message,
+                reason: "free_credit_spent",
+              },
+              false,
+            ),
+            freeCredit: "spent",
+          };
         }
         console.warn("[copyshelf] generation refused: free credit in use");
         return {
           ok: false,
           code: "rate_limited",
           message: claim.message,
+          freeCredit: "busy",
         };
       }
       activeClaim = claim.claim;
@@ -425,87 +450,127 @@ export const generateCopy = createServerFn({ method: "POST" })
     const apiKey = process.env.OPENLLM_API_KEY?.trim();
 
     let outcome: AttemptOutcome | undefined;
+    /**
+     * The credit verdict carried on a post-claim failure return, decided when
+     * the finally settles the claim (every post-claim failure has a claim to
+     * settle). Undefined on Pro paths and on refusals that never claimed.
+     */
+    let failureFreeCredit: GenerationFailure["freeCredit"];
+    /** The not-configured refusal is built inside the try but returned after the finally, so the settle decides its verdict. */
+    let earlyFailure: { code: "not_configured"; message: string } | undefined;
+    /** Set when the late-settlement guard replaced the outcome: the verdict then comes from the fresh inspect, not from this request's settle. */
+    let lateGuardFired = false;
+    /** The inspect result at the guard site — null when the inspect itself errored. */
+    let lateInspectState: FreeCreditState | null = null;
     try {
       if (!endpoint || !apiKey) {
         // Detail stays in the server log; the browser gets plain, non-technical wording.
         console.error(
           "[copyshelf] generate called without model credentials configured",
         );
-        return {
-          ok: false,
+        earlyFailure = {
           code: "not_configured",
           message:
             "CopyShelf isn't connected to its writing service yet, so it can't write your copy right now. The generator goes live shortly — nothing was generated.",
         };
-      }
+      } else {
+        const model = resolveModel();
+        const baseMessage = buildUserMessage(data);
 
-      const model = resolveModel();
-      const baseMessage = buildUserMessage(data);
+        // The validation path (format gate, post-generation fact check, one retry,
+        // safe failure) lives in ~/lib/generation-core and is unit-tested there.
+        // The loop only ever hands back copy that passed both gates, so failing
+        // copy can never reach the user; nothing is saved for a rejected attempt,
+        // and the credit claim is released in the finally below so a failed or
+        // rejected generation never spends the account's one free generation.
+        // The save itself happens below, only after a free request's claim is
+        // confirmed still held — see the late-settlement guard there.
+        outcome = await runGenerationAttempts({
+          baseMessage,
+          productName: data.productName,
+          category: data.category || undefined,
+          rawNotes: data.rawNotes,
+          call: (userMessage) =>
+            callModel({ endpoint, apiKey, model, userMessage }),
+        });
 
-      // The validation path (format gate, post-generation fact check, one retry,
-      // safe failure) lives in ~/lib/generation-core and is unit-tested there.
-      // The loop only ever hands back copy that passed both gates, so failing
-      // copy can never reach the user; nothing is saved for a rejected attempt,
-      // and the credit claim is released in the finally below so a failed or
-      // rejected generation never spends the account's one free generation.
-      // The save itself happens below, only after a free request's claim is
-      // confirmed still held — see the late-settlement guard there.
-      outcome = await runGenerationAttempts({
-        baseMessage,
-        productName: data.productName,
-        category: data.category || undefined,
-        rawNotes: data.rawNotes,
-        call: (userMessage) =>
-          callModel({ endpoint, apiKey, model, userMessage }),
-      });
-
-      if (outcome.ok && activeClaim) {
-        // The late-settlement guard. The credit spends only if this request
-        // still holds its claim: a claim reclaimed as stale while the model
-        // call ran means a newer request was handed the account's one
-        // generation, so this late success must neither save a second row nor
-        // deliver copy as if it had spent the credit. Fail closed — an error
-        // checking the claim counts as not held, and the finally releases the
-        // claim for a retry.
-        const held = await spendClaimIfHeld(db, activeClaim);
-        if (!held) {
-          console.warn(
-            `[copyshelf] late free generation refused: its claim was reclaimed while the model ran (${String(account.email)})`,
-          );
-          const state = await inspectFreeCredit(db, account.id).catch(
-            () => null,
-          );
-          outcome = {
-            ok: false,
-            kind: "rejected",
-            reason: "format",
-            problem: "claim reclaimed while generating",
-            message:
-              state && state.credit === "spent"
-                ? state.message
-                : FREE_CREDIT_RECLAIMED_MESSAGE,
-          };
+        if (outcome.ok && activeClaim) {
+          // The late-settlement guard. The credit spends only if this request
+          // still holds its claim: a claim reclaimed as stale while the model
+          // call ran means a newer request was handed the account's one
+          // generation, so this late success must neither save a second row nor
+          // deliver copy as if it had spent the credit. Fail closed — an error
+          // checking the claim counts as not held, and the finally releases the
+          // claim for a retry.
+          const held = await spendClaimIfHeld(db, activeClaim);
+          if (!held) {
+            console.warn(
+              `[copyshelf] late free generation refused: its claim was reclaimed while the model ran (${String(account.email)})`,
+            );
+            lateInspectState = await inspectFreeCredit(db, account.id).catch(
+              () => null,
+            );
+            lateGuardFired = true;
+            outcome = {
+              ok: false,
+              kind: "rejected",
+              reason: "format",
+              problem: "claim reclaimed while generating",
+              message:
+                lateInspectState && lateInspectState.credit === "spent"
+                  ? lateInspectState.message
+                  : FREE_CREDIT_RECLAIMED_MESSAGE,
+            };
+          }
         }
-      }
 
-      if (outcome.ok) {
-        // Saved for the signed-in merchant only after a validated success and
-        // (for a free account) a still-held claim. saveGeneration never
-        // throws: a storage problem must not cost the merchant the copy that
-        // is already on its way to their screen.
-        await saveGeneration(db, account.id, data, outcome.copy);
+        if (outcome.ok) {
+          // Saved for the signed-in merchant only after a validated success and
+          // (for a free account) a still-held claim. saveGeneration never
+          // throws: a storage problem must not cost the merchant the copy that
+          // is already on its way to their screen.
+          await saveGeneration(db, account.id, data, outcome.copy);
+        }
       }
     } finally {
       // Success marks the claim spent; any failure (model error, rejected
       // output, timeout, nothing configured) releases it — the credit is only
-      // spent by a successful generation.
+      // spent by a successful generation. The settle's own outcome decides the
+      // verdict a failure return carries: released only when the release
+      // statement actually ran, unknown when it errored (the server cannot
+      // say), and at the late-settlement guard the fresh inspect decides —
+      // this request's claim no longer exists to release.
       if (activeClaim) {
-        await settleFreeGeneration(
+        const success = !earlyFailure && outcome?.ok === true;
+        const settled = await settleFreeGeneration(
           db,
           activeClaim,
-          outcome?.ok ? "success" : "failure",
+          success ? "success" : "failure",
         );
+        if (!success) {
+          if (lateGuardFired) {
+            failureFreeCredit =
+              lateInspectState === null
+                ? "unknown"
+                : lateInspectState.credit === "spent"
+                  ? "spent"
+                  : lateInspectState.credit === "busy"
+                    ? "busy"
+                    : "released";
+          } else {
+            failureFreeCredit = settled ? "released" : "unknown";
+          }
+        }
       }
+    }
+
+    if (earlyFailure) {
+      return {
+        ok: false,
+        code: earlyFailure.code,
+        message: earlyFailure.message,
+        freeCredit: failureFreeCredit,
+      };
     }
 
     if (outcome?.ok) {
@@ -520,7 +585,7 @@ export const generateCopy = createServerFn({ method: "POST" })
       };
     }
     if (outcome && outcome.kind === "model_error") {
-      return { ok: false, code: "model_error", message: outcome.message };
+      return { ok: false, code: "model_error", message: outcome.message, freeCredit: failureFreeCredit };
     }
     // Safe failure for both rejection reasons; the message distinguishes a
     // format problem from notes too thin to support honest copy (F1).
@@ -531,5 +596,6 @@ export const generateCopy = createServerFn({ method: "POST" })
         outcome && outcome.kind === "rejected"
           ? outcome.message
           : "The writing service had a problem, so nothing was generated. Please try again.",
+      freeCredit: failureFreeCredit,
     };
   });
