@@ -7,7 +7,7 @@
  */
 
 /** The one public address for the site — kept absolute for canonical + social tags. */
-export const SITE_URL = "https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/";
+export const SITE_URL = "https://www.getcopyshelf.com/";
 
 /** The share preview image served from the site's static directory (1200×630 PNG). */
 export const OG_IMAGE_PATH = "/og-image.png";
