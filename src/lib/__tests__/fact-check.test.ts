@@ -4,6 +4,8 @@ import {
   CLAIM_TERMS,
   type ClaimFamily,
   type ClaimHit,
+  DESCRIPTION_MAX_WORDS,
+  DESCRIPTION_MIN_WORDS,
   findUnsupportedClaims,
   type ModelReply,
   parseCopy,
@@ -59,6 +61,10 @@ const CLEAN_BULLETS = [
   "Sold individually, so you can add exactly one",
   "An easy blue accent for coffee or tea",
 ];
+
+/** The word count parseCopy uses for the description bounds. */
+const wordCountOf = (text: string): number =>
+  text.trim().split(/\s+/).filter(Boolean).length;
 
 /** Build a well-formed model reply whose description carries `lead` + filler. */
 function replyJson(
@@ -2140,11 +2146,11 @@ describe("round-6 defects — the five shipping claims, `not rated for`, and the
    * (B05 "keep … off", B09 "rather than", B10 "not safe to … in", plus the
    * engineer's disclosed "not rated for" and its "not intended for" twin),
    * and two that no negator or claim word ever fired on (D01's ungrounded
-   * comparative, D06's ungrounded positioning). The same round wrongly
-   * rejected E02 — the honestly supported "solid weight" claim — on the
-   * noun/verb mismatch weight/weighs. The frames are a grounded-object check,
-   * not a ban on the frame words; E01–E05 pin the explicitly supported claims
-   * that must keep passing.
+   * comparative, D06's ungrounded positioning — the frame rules for those
+   * were DELETED with the 2026-11-25 finish spec; ordinary wording must
+   * never trip the gate). The same round wrongly rejected E02 — the honestly
+   * supported "solid weight" claim — on the noun/verb mismatch weight/weighs.
+   * E01–E05 pin the explicitly supported claims that must keep passing.
    */
 
   const FILLER = [
@@ -2216,20 +2222,6 @@ describe("round-6 defects — the five shipping claims, `not rated for`, and the
     ).toEqual(["dishwasher"]);
   });
 
-  test("D01/D06 reject on the ungrounded frame object — comparative and positioning", () => {
-    // The 2026-11-25 narrowing removed the "warm" claim word (performance is
-    // prose now), so only the frame hit remains.
-    expect(
-      violations("Ceramic keeps drinks warm longer than thinner materials", MUG),
-    ).toEqual(["comparative: thinner materials"]);
-    expect(
-      violations(
-        "Quietly confident design suits both home and office settings",
-        MUG,
-      ),
-    ).toEqual(["positioning: home office"]);
-  });
-
   test("E01–E05 — explicitly supported claims still pass, warm/solid/sturdy included", () => {
     expect(
       violations(
@@ -2256,21 +2248,6 @@ describe("round-6 defects — the five shipping claims, `not rated for`, and the
     ).toEqual([]);
   });
 
-  test("supported frames pass — no blanket ban on than/suits phrasing", () => {
-    expect(
-      violations(
-        "Suits both home and office settings",
-        `${MUG}, suitable for home and office use`,
-      ),
-    ).toEqual([]);
-    expect(
-      violations(
-        "Warmer than stainless steel mugs",
-        `${MUG}, warmer than stainless steel mugs`,
-      ),
-    ).toEqual([]);
-  });
-
   test("weighs-only notes still ground value claims without firing the weight term", () => {
     // The C02/C05 class: copy "weighs 900 g" from notes "900 g" is honest —
     // the widened weight/weighs family must widen grounding only, never the
@@ -2290,279 +2267,7 @@ describe("round-6 defects — the five shipping claims, `not rated for`, and the
   });
 });
 
-describe("round-7 defect — the comparison itself was never checked as made (2026-11-18)", () => {
-  /**
-   * The owner's round-7 brief (launch-kit/brief-fact-check-round7-2026-11-18):
-   * round 6 grounded the frame's OBJECT but never checked that the
-   * comparison was made. When the notes happen to contain the object's
-   * words, an invented superiority claim ships — J01–J05 below all shipped
-   * at 185e4f5. The fix is vocabulary plus one window rule: the notes must
-   * carry the frame kind's comparator (longer/faster/better/lasting/
-   * warmer/cooler/quicker, more/less … than; ideal/perfect/suits/suitable
-   * for/designed for) in the object's own neighbourhood — the same clause,
-   * or a short token window — not anywhere in the notes. Both directions
-   * are the acceptance test; a comparator the notes never tied to the
-   * object licenses nothing, and honest copy whose comparison the notes
-   * only imply now costs a retry (the safe direction).
-   */
 
-  const FILLER = [
-    "This listing describes the item using only the details supplied by the maker, and nothing beyond them.",
-    "If a detail you need is missing, send a message and it will be answered before you order.",
-    "Orders are checked and packed before they are sent out.",
-    "Colours may look slightly different from screen to screen.",
-    "Questions are welcome before or after an order is placed.",
-  ].join(" ");
-
-  function leadCopy(lead: string): CopyBlocks {
-    let description = lead;
-    while (description.split(/\s+/).filter(Boolean).length < 102) {
-      description = `${description} ${FILLER}`;
-    }
-    return {
-      title: "Product listing",
-      bullets: [
-        lead,
-        "Details are listed exactly as supplied",
-        "Sold as described",
-        "Questions answered before ordering",
-        "Packed with care",
-      ],
-      description,
-      metaDescription: "Product details as supplied.",
-    };
-  }
-
-  const violations = (lead: string, notes: string): string[] =>
-    findUnsupportedClaims(leadCopy(lead), {
-      notes,
-      productName: "Kitchen item",
-      category: "Home",
-    }).map((hit) => hit.term);
-
-  test("J01/J02/J04/J05 reject — the object grounds but the notes never made the comparison", () => {
-    expect(
-      violations(
-        "Keeps drinks warm longer than stainless steel mugs",
-        "ceramic mug, keeps drinks warm, stainless steel base",
-      ),
-    ).toEqual(["comparative: stainless steel"]);
-    expect(
-      violations(
-        "Keeps drinks warm longer than double walled mugs",
-        "ceramic mug, keeps drinks warm, double walled",
-      ),
-    ).toEqual(["comparative: double walled"]);
-    expect(
-      violations(
-        "Boils faster than brushed steel kettles",
-        "electric kettle, brushed steel, boils water",
-      ),
-    ).toEqual(["comparative: brushed steel"]);
-    expect(
-      violations(
-        "Ideal for home and office",
-        "ceramic mug, home use, office use",
-      ),
-    ).toEqual(["positioning: home office"]);
-  });
-
-  test("paraphrases of the same shape reject — vocabulary, not keyed sentences", () => {
-    // Comparative: object grounds, no comparator anywhere in the notes.
-    expect(
-      violations(
-        "Keeps drinks warm longer than bamboo lids",
-        "ceramic mug, keeps drinks warm, bamboo lid",
-      ),
-    ).toEqual(["comparative: bamboo lids"]);
-    // Positioning: object grounds, no positioning word in the notes.
-    expect(
-      violations(
-        "Perfect for home and office desks",
-        "ceramic mug, gift box, home use, office use",
-      ),
-    ).toEqual(["positioning: home office"]);
-    // The kinds stay separate: a positioning note does not assert
-    // superiority, so it cannot license a comparative frame.
-    expect(
-      violations(
-        "Keeps drinks warm longer than stainless steel mugs",
-        "ceramic mug, keeps drinks warm, stainless steel base, ideal for gifts",
-      ),
-    ).toEqual(["comparative: stainless steel"]);
-  });
-
-  test("the window rule — a stray comparator elsewhere in the notes licenses nothing", () => {
-    expect(
-      violations(
-        "Keeps drinks warm longer than stainless steel mugs",
-        "ceramic mug, keeps drinks warm, stainless steel base, easy to clean by hand, the longer handle helps grip",
-      ),
-    ).toEqual(["comparative: stainless steel"]);
-  });
-
-  test("J06/J07 and the positioning twins — the notes DO make the comparison: pass", () => {
-    expect(
-      violations(
-        "Keeps drinks warm longer than thinner mugs",
-        "ceramic mug, keeps drinks warm longer than thinner mugs",
-      ),
-    ).toEqual([]);
-    expect(
-      violations(
-        "Longer lasting than plastic boards",
-        "bamboo board, longer lasting than plastic boards",
-      ),
-    ).toEqual([]);
-    expect(violations("Perfect for home use", "ideal for home use")).toEqual(
-      [],
-    );
-    expect(
-      violations(
-        "Suits both home and office settings",
-        "suits home and office settings",
-      ),
-    ).toEqual([]);
-  });
-
-  test("an ATTACHED comparison grounds the frame across commas — a detached comparator does not", () => {
-    // Round 8 narrowed round 7's window to attachment: the comparator must
-    // be `<comparator> … than <object>` in the notes' own wording, so a
-    // distant "longer" ("holds warmth longer") no longer pays for a frame
-    // whose object it never compared against — the safe direction, a retry.
-    expect(
-      violations(
-        "Keeps drinks warm longer than stainless steel mugs",
-        "ceramic mug, keeps drinks warm, warmer than stainless steel mugs",
-      ),
-    ).toEqual([]);
-    expect(
-      violations(
-        "Keeps drinks warm longer than stainless steel mugs",
-        "ceramic mug, keeps drinks warm, stainless steel base, holds warmth longer",
-      ),
-    ).toEqual(["comparative: stainless steel"]);
-  });
-});
-
-describe("round-8 defect — the comparator had to ATTACH to the object, not merely sit near it (2026-11-18)", () => {
-  /**
-   * The owner's round-8 brief (launch-kit/brief-fact-check-round8-2026-11-18):
-   * round 7 asked for the frame kind's comparator within a ±5-token window
-   * of the object's occurrence, but never required it to ATTACH to that
-   * object — a comparator belonging to a different comparison sat inside
-   * the window and licensed the claim. K01 and K02 below both shipped at
-   * 40f8445. The fix is adjacency: a comparative passes only when the notes
-   * contain `<comparator> [≤2 words] than <object>`, a positioning frame
-   * only when the notes contain `<positioning verb> [≤2 words] <object>`.
-   * Both directions are the acceptance test; the brief's one-word-gap
-   * controls still pass, and a few formerly-near-enough honest sentences
-   * now cost a retry (the safe direction).
-   */
-
-  const FILLER = [
-    "This listing describes the item using only the details supplied by the maker, and nothing beyond them.",
-    "If a detail you need is missing, send a message and it will be answered before you order.",
-    "Orders are checked and packed before they are sent out.",
-    "Colours may look slightly different from screen to screen.",
-    "Questions are welcome before or after an order is placed.",
-  ].join(" ");
-
-  const KETTLE =
-    "induction hob compatible, 1.7 l capacity, brushed steel finish, 22 x 22 x 24 cm, 900 g";
-
-  function leadCopy(lead: string): CopyBlocks {
-    let description = lead;
-    while (description.split(/\s+/).filter(Boolean).length < 102) {
-      description = `${description} ${FILLER}`;
-    }
-    return {
-      title: "Product listing",
-      bullets: [
-        lead,
-        "Details are listed exactly as supplied",
-        "Sold as described",
-        "Questions answered before ordering",
-        "Packed with care",
-      ],
-      description,
-      metaDescription: "Product details as supplied.",
-    };
-  }
-
-  const violations = (lead: string, notes: string): string[] =>
-    findUnsupportedClaims(leadCopy(lead), {
-      notes,
-      productName: "Kitchen item",
-      category: "Home",
-    }).map((hit) => hit.term);
-
-  test("K01/K02 reject — a comparator near the object no longer licenses the claim", () => {
-    // K01: the notes' "longer" belongs to "longer handle", a feature — no
-    // comparison at all, yet within five tokens of the object.
-    expect(
-      violations(
-        "Keeps drinks warm longer than stainless steel mugs",
-        "ceramic mug, longer handle, keeps drinks warm, stainless steel base",
-      ),
-    ).toEqual(["comparative: stainless steel"]);
-    // K02: the notes make a DIFFERENT comparison ("longer than thinner
-    // mugs") — it cannot pay for this one.
-    expect(
-      violations(
-        "Keeps drinks warm longer than stainless steel mugs",
-        "ceramic mug, keeps drinks warm longer than thinner mugs, stainless steel base",
-      ),
-    ).toEqual(["comparative: stainless steel"]);
-  });
-
-  test("paraphrases — the comparator attaches to a different object and licenses nothing", () => {
-    // "fast" describes the kettle, not a comparison against brushed steel.
-    expect(
-      violations(
-        "Boils faster than brushed steel kettles",
-        "electric kettle, boils water fast, brushed steel body",
-      ),
-    ).toEqual(["comparative: brushed steel"]);
-    // Positioning twin: the notes position the product for home offices and
-    // merely list "small kitchens" — "suits small kitchens" is invented.
-    expect(
-      violations(
-        "Suits small kitchens",
-        "designed for home offices, small kitchens",
-      ),
-    ).toEqual(["positioning: small kitchens"]);
-  });
-
-  test("the attached comparison still passes — the brief's honest controls", () => {
-    // One-word copy gap ("for longer than") — the notes state the whole
-    // comparison: `longer … than thinner mugs`.
-    expect(
-      violations(
-        "Keeps drinks warm for longer than thinner mugs",
-        "keeps drinks warm longer than thinner mugs",
-      ),
-    ).toEqual([]);
-    expect(
-      violations(
-        "Suits both home and office settings",
-        "suits home and office settings",
-      ),
-    ).toEqual([]);
-    expect(
-      violations(
-        "Designed for small kitchens",
-        "designed specifically for small kitchens",
-      ),
-    ).toEqual([]);
-    expect(
-      violations(
-        "Boils faster than standard kettles",
-        `${KETTLE}, boils faster than standard kettles`,
-      ),
-    ).toEqual([]);
-  });
-});
 
 describe("round-9 words — the ungrounded-adjective allowlist, narrowed away (2026-11-18 → 2026-11-25)", () => {
   /**
@@ -2772,6 +2477,15 @@ describe("fact-check regression 2026-11-25 — the three preview inputs produce 
       expect(run.calls).toHaveLength(1);
       expect(run.saved).toHaveLength(1);
       expect(run.saved[0]?.title).toBe(input.reply.title);
+      // A full result (2026-11-25 finish spec): title ≤ 60 characters,
+      // exactly 5 bullets, description inside the 40–150 bounds.
+      if (outcome.ok) {
+        expect(outcome.copy.title.length).toBeLessThanOrEqual(60);
+        expect(outcome.copy.bullets).toHaveLength(5);
+        const words = wordCountOf(outcome.copy.description);
+        expect(words).toBeGreaterThanOrEqual(DESCRIPTION_MIN_WORDS);
+        expect(words).toBeLessThanOrEqual(DESCRIPTION_MAX_WORDS);
+      }
     });
   }
 
@@ -2859,5 +2573,139 @@ describe("fact-check regression 2026-11-25 — the three preview inputs produce 
         negatedArgs,
       ).map((hit) => hit.term),
     ).toContain("dishwasher");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fact-check finish (2026-11-25, reviews/factcheck-finish-spec-2026-11-25.md):
+// the generic positioning/comparative frame rules are deleted — ordinary
+// wording ("kitchen shelf", "displayed shelf", "daily routines") must never
+// be flagged — while real hype and invented social proof stay caught. These
+// tests pin both sides on the speckled stoneware mug input from the
+// regression, the one whose copy tripped the frames.
+// ---------------------------------------------------------------------------
+
+describe("fact-check finish 2026-11-25 — ordinary wording ships, invented hype still refuses", () => {
+  // The speckled stoneware mug input (regression row 2), verbatim.
+  const MUG_NOTES =
+    "hand-thrown, 12 oz, speckled cream glaze over tan clay, dishwasher safe, small batches, handle, sold individually";
+  const mugArgs = { notes: MUG_NOTES, productName: "Speckled Stoneware Mug" };
+
+  /** Clean mug copy whose only unusual words are the three framed phrases. */
+  const phraseBlocks = (): CopyBlocks => ({
+    title: "Speckled Stoneware Mug, 12 oz, Hand-Thrown",
+    bullets: [
+      "Hand-thrown speckled stoneware mug, 12 oz",
+      "A quiet accent for your kitchen shelf",
+      "Cream glaze over tan clay, no two alike",
+      "Made for daily routines, from first coffee to last tea",
+      "Dishwasher safe, sold individually",
+    ],
+    description:
+      "A hand-thrown speckled stoneware mug in a cream glaze over tan clay, shaped with a proper handle and fired in small batches. It looks at home on a busy counter, lovely displayed shelf-side, and suits the quiet daily routines of a slow morning. Holds 12 oz, safe in the dishwasher.",
+    metaDescription:
+      "Hand-thrown speckled stoneware mug, 12 oz, cream glaze over tan clay, dishwasher safe.",
+  });
+
+  test("the three phrases that fired wrongly are accepted — no frame rules remain", () => {
+    const copy = phraseBlocks();
+    for (const phrase of ["kitchen shelf", "displayed shelf", "daily routines"]) {
+      expect(`${copy.title} ${copy.bullets.join(" ")} ${copy.description}`).toContain(
+        phrase,
+      );
+    }
+    // The notes state none of the three phrases — ordinary wording needs no
+    // grounding, because no claim family may fire on it.
+    expect(findUnsupportedClaims(copy, mugArgs)).toEqual([]);
+  });
+
+  test("the same mug copy ships through the real attempt loop — a full result", async () => {
+    const reply: ModelReply = { content: JSON.stringify(phraseBlocks()) };
+    const calls: string[] = [];
+    const saved: CopyBlocks[] = [];
+    const outcome = await runGenerationAttempts({
+      baseMessage: "BASE",
+      productName: mugArgs.productName,
+      rawNotes: MUG_NOTES,
+      call: async (userMessage) => {
+        calls.push(userMessage);
+        return reply;
+      },
+      onSave: async (copy) => {
+        saved.push(copy);
+      },
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.attempts).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(saved).toHaveLength(1);
+    // A full result: title ≤ 60 characters, exactly 5 bullets, description
+    // inside the 40–150 bounds.
+    expect(outcome.copy.title.length).toBeLessThanOrEqual(60);
+    expect(outcome.copy.bullets).toHaveLength(5);
+    const words = wordCountOf(outcome.copy.description);
+    expect(words).toBeGreaterThanOrEqual(DESCRIPTION_MIN_WORDS);
+    expect(words).toBeLessThanOrEqual(DESCRIPTION_MAX_WORDS);
+  });
+
+  test("invented social proof is still rejected when the notes do not state it", () => {
+    const args = {
+      notes: "a 12 oz stoneware mug, dishwasher safe, speckled glaze",
+      productName: "Speckled Stoneware Mug",
+    };
+    const base: CopyBlocks = {
+      title: "Speckled Stoneware Mug, 12 oz",
+      bullets: [
+        "Speckled stoneware mug, 12 oz",
+        "Dishwasher safe, easy to keep clean",
+        "A soft speckled glaze, no two alike",
+        "Sold individually",
+        "Made in small batches",
+      ],
+      description:
+        "A speckled stoneware mug holding 12 oz, safe in the dishwasher, with a soft speckled glaze — each one finished by hand in small batches and sold individually.",
+      metaDescription: "Speckled stoneware mug, 12 oz, dishwasher safe, speckled glaze.",
+    };
+    const offenders: ReadonlyArray<readonly [string, string]> = [
+      ["#1", "The #1 mug for everyday coffee"],
+      ["award-winning", "An award-winning glaze, recognised across the studio"],
+      ["4.8 stars", "Rated 4.8 stars by ceramic studios everywhere"],
+      ["2,000 reviews", "Backed by 2,000 reviews from mug drinkers"],
+      ["thousands of happy customers", "Loved by thousands of happy customers"],
+      ["trusted by", "Trusted by cafés across the city"],
+    ];
+    for (const [phrase, lead] of offenders) {
+      const copy: CopyBlocks = {
+        ...base,
+        bullets: [lead, ...base.bullets.slice(1)],
+      };
+      const unsupported = findUnsupportedClaims(copy, args).filter(
+        (hit) => !hit.grounded,
+      );
+      expect(unsupported.map((hit) => hit.family)).toContain("superlatives");
+      // The phrase really is in the copy, so the rejection is about the claim.
+      expect(copy.bullets.join(" ").toLowerCase()).toContain(phrase);
+    }
+  });
+
+  test("the same social proof ships when the notes state it", () => {
+    const stated = {
+      ...mugArgs,
+      notes: `${MUG_NOTES}, voted #1 in the spring market, award-winning glaze, rated 4.8 stars, 2,000 reviews, thousands of happy customers, trusted by two cafés`,
+    };
+    const copy: CopyBlocks = {
+      title: "Speckled Stoneware Mug, 12 oz, Hand-Thrown",
+      bullets: [
+        "The #1 mug of the spring market",
+        "An award-winning glaze, rated 4.8 stars",
+        "Backed by 2,000 reviews and thousands of happy customers",
+        "Trusted by two cafés for their daily pour",
+        "Hand-thrown, dishwasher safe, sold individually",
+      ],
+      description: phraseBlocks().description,
+      metaDescription: phraseBlocks().metaDescription,
+    };
+    expect(findUnsupportedClaims(copy, stated)).toEqual([]);
   });
 });

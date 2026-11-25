@@ -18,10 +18,13 @@ import type { CopyBlocks } from "../tones";
  * attempts at 65 and 89 — because the floor demanded 100 words the model can
  * only reach by padding with detail the fact check then rejects.
  *
- * The floor now sits at 60, below the observed honest range. These tests pin
- * the exact word counts the model produced (65 / 75 / 89) as accepted, keep
- * the refusal behaviour below the floor and above the ceiling, and prove a
- * full run ships the first 65-word attempt untouched.
+ * The floor now sits at 40, below the observed honest range (2026-11-25
+ * finish spec, reviews/factcheck-finish-spec-2026-11-25.md: a description is
+ * refused only when it is incomplete or carries an unsupported claim — never
+ * for being honestly brief). These tests pin the exact word counts the model
+ * produced (65 / 75 / 89) as accepted, keep the refusal behaviour below the
+ * floor and above the ceiling, and prove a full run ships the first 65-word
+ * attempt untouched.
  */
 
 const TITLE = "Walnut Cutting Board, Juice Groove, Reversible";
@@ -151,41 +154,55 @@ describe("the description word floor accepts what the model writes", () => {
 
 describe("the last-resort floor — a shorter honest restatement ships (2026-11-25 spec)", () => {
   test("the last resort is allowed a lower floor than the normal path", () => {
-    expect(DESCRIPTION_MIN_WORDS).toBe(60); // normal path unchanged
-    expect(DESCRIPTION_MIN_WORDS_LAST_RESORT).toBe(40);
+    expect(DESCRIPTION_MIN_WORDS).toBe(40);
+    expect(DESCRIPTION_MIN_WORDS_LAST_RESORT).toBe(25);
   });
 
-  test("a 52-word last-resort description passes the gate", () => {
-    // The regression's honest restatement: ~52 words, below the normal 60.
-    const description = descriptionOf(52);
-    expect(wordCount(description)).toBe(52);
+  test("a 35-word last-resort description passes the gate", () => {
+    // The finish-spec case: the observed last resort wrote 35 honest words —
+    // below the normal path's 40, inside the last resort's 25.
+    const description = descriptionOf(35);
+    expect(wordCount(description)).toBe(35);
     const parsed = parseCopy(JSON.stringify(copyWith(description)), {
       minDescriptionWords: DESCRIPTION_MIN_WORDS_LAST_RESORT,
     });
     expect(parsed.ok).toBe(true);
   });
 
-  test("39 words still fails the last-resort gate", () => {
-    const description = descriptionOf(39);
-    expect(wordCount(description)).toBe(39);
+  test("24 words still fails the last-resort gate", () => {
+    const description = descriptionOf(24);
+    expect(wordCount(description)).toBe(24);
     const parsed = parseCopy(JSON.stringify(copyWith(description)), {
       minDescriptionWords: DESCRIPTION_MIN_WORDS_LAST_RESORT,
     });
     expect(parsed.ok).toBe(false);
     if (!parsed.ok) {
-      expect(parsed.problem).toBe("description was 39 words");
+      expect(parsed.problem).toBe("description was 24 words");
     }
   });
 
-  test("the normal path still refuses a 52-word description", () => {
-    const parsed = parseCopy(JSON.stringify(copyWith(descriptionOf(52))));
+  test("the normal path still refuses a 35-word description", () => {
+    const parsed = parseCopy(JSON.stringify(copyWith(descriptionOf(35))));
     expect(parsed.ok).toBe(false);
   });
 
-  test("the last resort runs with the lower floor end-to-end and ships through the fact check", async () => {
-    // Attempts 1–2 come back honestly but 52 words, below the normal 60-word
-    // floor, so the format gate rejects them; the last resort is told 40-150
-    // and its 52-word reply ships — through the same four-family fact check.
+  test("151 words fails both gates", () => {
+    for (const options of [
+      {},
+      { minDescriptionWords: DESCRIPTION_MIN_WORDS_LAST_RESORT },
+    ]) {
+      const parsed = parseCopy(JSON.stringify(copyWith(descriptionOf(151))), options);
+      expect(parsed.ok).toBe(false);
+      if (!parsed.ok) {
+        expect(parsed.problem).toBe("description was 151 words");
+      }
+    }
+  });
+
+  test("a 35-word honest reply ships through the last resort end-to-end", async () => {
+    // Attempts 1–2 come back honestly but 35 words, below the normal 40-word
+    // floor, so the format gate rejects them; the last resort is told 25-150
+    // and its 35-word reply ships — through the same four-family fact check.
     const saved: CopyBlocks[] = [];
     const calls: string[] = [];
     const outcome = await runGenerationAttempts({
@@ -196,7 +213,7 @@ describe("the last-resort floor — a shorter honest restatement ships (2026-11-
       call: async (userMessage) => {
         calls.push(userMessage);
         const reply: ModelReply = {
-          content: JSON.stringify(copyWith(descriptionOf(52))),
+          content: JSON.stringify(copyWith(descriptionOf(35))),
         };
         return reply;
       },
@@ -206,12 +223,37 @@ describe("the last-resort floor — a shorter honest restatement ships (2026-11-
     });
     expect(calls).toHaveLength(3); // initial, retry, and the last resort
     expect(calls[2]).toContain("final attempt");
-    expect(calls[2]).toContain("40-150 words");
+    expect(calls[2]).toContain("25-150 words");
     expect(outcome.ok).toBe(true);
     if (outcome.ok) {
       expect(outcome.attempts).toBe(3);
-      expect(wordCount(outcome.copy.description)).toBe(52);
+      expect(wordCount(outcome.copy.description)).toBe(35);
     }
     expect(saved).toHaveLength(1);
+  });
+
+  test("a 23-word description is refused end-to-end — a stub, not honest brevity", async () => {
+    const saved: CopyBlocks[] = [];
+    const outcome = await runGenerationAttempts({
+      baseMessage: "BASE",
+      productName: "Walnut Cutting Board",
+      rawNotes:
+        "solid walnut, 45 x 30 cm, 2 cm thick, mineral oil + beeswax, juice groove, reversible, hand wash only, made in Boise",
+      call: async () => {
+        const reply: ModelReply = {
+          content: JSON.stringify(copyWith(descriptionOf(23))),
+        };
+        return reply;
+      },
+      onSave: (copy) => {
+        saved.push(copy);
+      },
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.kind).toBe("rejected");
+    expect(outcome.reason).toBe("format");
+    expect(outcome.problem).toBe("description was 23 words");
+    expect(saved).toHaveLength(0);
   });
 });
