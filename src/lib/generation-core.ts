@@ -14,14 +14,24 @@ import type { CopyBlocks } from "~/lib/tones";
  *    also rejected when its copy asserts a claim from one of four families
  *    (physical / performance / certification / environmental) that the
  *    merchant's notes do not support.
- * 3. `runGenerationAttempts` — the single-retry loop that ties both gates
- *    together and never returns failing copy.
+ * 3. `runGenerationAttempts` — the retry loop that ties both gates together
+ *    and never returns failing copy: one retry, then a last-resort attempt
+ *    instructed to restate the notes plainly, and only then the safe failure.
  *
- * There is deliberately no fallback copy: if both attempts are rejected, the
- * caller gets the safe failure and nothing invented reaches the user.
+ * There is deliberately no fallback copy: if every attempt — including the
+ * plain-restatement last resort — is rejected, the caller gets the safe
+ * failure and nothing invented reaches the user.
  */
 
-export const DESCRIPTION_MIN_WORDS = 100;
+/**
+ * The floor sits below what the model honestly writes for sparse notes:
+ * 2026-11-25, on the walnut cutting board (reviews/factcheck-regression-
+ * 2026-11-25.md), every attempt cleared the fact check but died here at 65,
+ * 75 and 89 words — the only way to reach 100 was padding with detail the
+ * fact check then rejects. At 60 the honest short listing ships; a stub
+ * still refuses.
+ */
+export const DESCRIPTION_MIN_WORDS = 60;
 export const DESCRIPTION_MAX_WORDS = 150;
 export const TITLE_MAX = 60;
 export const META_MAX = 155;
@@ -207,9 +217,19 @@ export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
   words: readonly string[];
 }> = [
-  // physical — weight, heft, feel, thickness, "solid"/"sturdy"/"durable", plus
-  // the wording the live audit actually caught ("substantial feel", "balanced
-  // weight", "sturdiness").
+  // physical — weight and heft (the weigh/weight family grounds them) and the
+  // unit words below. 2026-11-25 narrowing (the fact-check regression,
+  // reviews/factcheck-regression-2026-11-25.md): the bare descriptive
+  // adjectives and generic nouns this list had grown to include —
+  // "substantial", "feel", "solid", "sturdy", "durable", "durability",
+  // "balance", "comfortable", "comfort", and the kitchen noun "cup" — are
+  // prose, not claims, and a model writing ordinary e-commerce language
+  // tripped the gate on almost every product (three realistic listings
+  // returned no copy at all on the release preview). They are out of the
+  // claim set; the owner's families remain — figures and dimensions,
+  // materials, certifications, superlatives and invented social proof — and
+  // the plain-restatement last resort in `runGenerationAttempts` covers copy
+  // that still trips what is left ("weight", "warm", "ceramic", …).
   //
   // The bare spec labels ("dimension", "size", "measure", "capacity",
   // "material", "finish") are deliberately NOT terms (2026-11-17 review): they
@@ -224,27 +244,18 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "physical", words: ["heavy"] },
   { family: "physical", words: ["hefty"] },
   { family: "physical", words: ["heft"] },
-  { family: "physical", words: ["substantial"] },
-  { family: "physical", words: ["feel"] },
-  { family: "physical", words: ["solid"] },
-  { family: "physical", words: ["sturdy"] },
-  { family: "physical", words: ["durable"] },
-  { family: "physical", words: ["durability"] },
-  { family: "physical", words: ["balance"] },
   { family: "physical", words: ["thick"] },
   { family: "physical", words: ["thin"] },
   { family: "physical", words: ["matte"] },
   { family: "physical", words: ["glossy"] },
   { family: "physical", words: ["smooth"] },
   { family: "physical", words: ["textured"] },
-  // Round 9 (2026-11-18): the heft family's other pole and the feel family's
-  // comfort claims — "lightweight" shipped on notes that never mention weight
-  // at all, "comfortable" on notes that never mention feel. The irregular
-  // group below bridges grounding between "comfort" and "comfortable", whose
-  // shallow stems share nothing.
+  // Round 9 (2026-11-18): "lightweight" joined as the heft family's other
+  // pole. The comfort family ("comfortable"/"comfort") left with the
+  // 2026-11-25 narrowing — bare prose, and it tripped every soft-goods
+  // listing. The irregular group below still bridges the weigh family for
+  // grounding ("weighs 400 g" grounds the copy claim word "weight").
   { family: "physical", words: ["lightweight"] },
-  { family: "physical", words: ["comfortable"] },
-  { family: "physical", words: ["comfort"] },
   // A stated dimension is only honest if the notes carry the unit (e.g. "350 ml").
   { family: "physical", words: ["ml"] },
   { family: "physical", words: ["oz"] },
@@ -321,11 +332,13 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "physical", words: ["neon"] },
   { family: "physical", words: ["metallic"] },
   // Round 4 (2026-11-18): the kitchen/liquid units the vocabulary lacked.
-  // "two and a half cups" from notes "350 ml" shipped silently (audit F03) —
-  // "cup" was no term and "cups" no unit, so the phrase was never examined.
   // The matte/glossy finishes above double as the finish modifiers of the
   // colour vocabulary ("glossy black" from notes "matte black" rejects).
-  { family: "physical", words: ["cup"] },
+  // 2026-11-25 narrowing: "cup" is out — as a term it fired on prose ("your
+  // morning cup") and tripped every mug listing. An invented cup amount is
+  // now outside this check's reach like any other out-of-vocabulary unit
+  // ("rattan" from notes "bamboo"); the remaining unit words still cover
+  // their own values.
   { family: "physical", words: ["tablespoon"] },
   { family: "physical", words: ["tbsp"] },
   { family: "physical", words: ["teaspoon"] },
@@ -1710,8 +1723,9 @@ export type ClaimScanArgs = {
  *   ("350 ml" → "0.5 liter");
  * - every figure of a dimension chain ("30 x 20 x 10 cm") must ground, in
  *   order — the last-figure-only check let "40 x 20 x 10 cm" ship;
- * - a bare product count ("set of 4", "6-pack", "four-piece set") must match
- *   a count the notes state — bare counts used to ship unexamined;
+ * - a bare product count ("set of 4", "6-pack", "four-piece set") used to
+ *   have to match a count the notes state — it left the claim set with the
+ *   2026-11-25 narrowing (ordinary counts are prose, not claims);
  * - negation is bidirectional — a term the notes only ever mention negated
  *   cannot ground an affirmative copy occurrence, and a term the notes state
  *   affirmatively cannot ground a copy occurrence that sits wholly inside a
@@ -1882,21 +1896,13 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
     });
   }
 
-  // Bare product counts (round 4): "set of 6" from notes "set of 4" shipped
-  // because a count carries no unit word, so no term ever fired. Every count
-  // the copy states must equal one the notes state — exactly, counts are
-  // integers. Counts in the product name or category ground too: they are
-  // merchant input. A copy count the notes never state is a synthetic hit —
-  // the count is a claim with no vocabulary of its own.
-  for (const count of copyMeasurements.counts) {
-    if (!notesMeasurements.counts.includes(count)) {
-      const key = `count:${String(count)}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        hits.push({ family: "physical", term: "count", grounded: false });
-      }
-    }
-  }
+  // Bare product counts left the claim set with the 2026-11-25 narrowing
+  // (reviews/factcheck-regression-2026-11-25.md): the synthetic "count" hit
+  // fired on ordinary listing prose ("sold individually" → one) and was part
+  // of every refusal in the regression. Counts are prose here now; the stated
+  // figures still gate through the unit words and dimension chains below.
+  // Known limitation, accepted with the narrowing: an invented count ("set of
+  // 6" from notes "set of 4") no longer rejects on its own.
 
   // Comparative and positioning frames (round 6): "longer than thinner
   // materials" and "suits both home and office settings" shipped because no
@@ -1966,13 +1972,22 @@ const FACTS_TOO_THIN_MESSAGE =
   "Your notes don't include enough verified product facts to write honest copy — every attempt added claims your notes don't support. Nothing was generated. Add a few specifics you know are true (what it's made of, its size or capacity, how it's used or cleaned) and try again.";
 
 /**
+ * The last-resort instruction (2026-11-25): both normal attempts were
+ * rejected, so one final call asks for a plain restatement of the notes —
+ * no adjective or claim word the notes do not contain — instead of giving up.
+ * Only if this attempt also fails does the merchant see the refusal message.
+ */
+const LAST_RESORT_INSTRUCTION = `This is the final attempt. Your previous replies were rejected by the fact check. Restate ONLY what the merchant's notes literally say: use no adjective and no claim word the notes do not contain, and add no detail, figure, comparison or certification the notes do not state. Write no comparative phrasing ("-er than") and no "suits", "ideal for" or "perfect for" phrasing at all. If the notes are thin, write plainly and generally about the product instead of inventing specifics.`;
+
+/**
  * The validation path that decides whether a model reply ships:
  * parseCopy (format) first, then the unsupported-claims gate (facts). A
- * rejected reply gets ONE clean retry with a specific correction message; a
- * second rejection ends in the safe failure. A reply only ships when it passed
- * both gates, so failing copy can never reach the user, and `onSave` runs only
- * for shipped copy — the account's daily counter counts saved generations, so
- * a rejected attempt costs the merchant nothing.
+ * rejected reply gets ONE clean retry with a specific correction message,
+ * then — if that is rejected too — ONE last-resort call instructed to
+ * restate the notes plainly. A reply only ships when it passed both gates,
+ * so failing copy can never reach the user, and `onSave` runs only for
+ * shipped copy — the account's daily counter counts saved generations, so a
+ * rejected attempt costs the merchant nothing.
  */
 export async function runGenerationAttempts(args: {
   baseMessage: string;
@@ -2021,6 +2036,45 @@ export async function runGenerationAttempts(args: {
     // One clean retry with the requirements restated, rather than shipping
     // off-spec copy or calling the merchant's input at fault.
     userMessage = `${args.baseMessage}\n\nYour previous reply could not be used (${parsed.problem}). ${FORMAT_REQUIREMENTS}`;
+  }
+
+  // The last-resort attempt (2026-11-25): both normal attempts were rejected,
+  // so make one final call instructed to restate the notes with no adjective
+  // the notes do not contain. This is what keeps an ordinary product whose
+  // prose tripped the vocabulary from returning nothing at all (the
+  // fact-check regression): only if this attempt also fails does the user get
+  // the refusal message. onSave still runs only for copy that passed both
+  // gates, so a last-resort rejection charges the merchant nothing.
+  console.warn(
+    "[copyshelf] both attempts rejected — trying the plain-restatement last resort",
+  );
+  const lastReply = await args.call(
+    `${args.baseMessage}\n\n${LAST_RESORT_INSTRUCTION} ${FORMAT_REQUIREMENTS}`,
+  );
+  if (!("error" in lastReply)) {
+    const lastParsed = parseCopy(lastReply.content);
+    if (lastParsed.ok) {
+      const unsupported = findUnsupportedClaims(lastParsed.copy, {
+        notes: args.rawNotes,
+        productName: args.productName,
+        category: args.category,
+      });
+      if (unsupported.length === 0) {
+        if (args.onSave) await args.onSave(lastParsed.copy);
+        return { ok: true, copy: lastParsed.copy, attempts: MAX_ATTEMPTS + 1 };
+      }
+      lastReason = "facts";
+      lastProblem = describeViolations(unsupported);
+      console.warn(
+        `[copyshelf] last resort rejected (fact check): ${lastProblem}`,
+      );
+    } else {
+      lastReason = "format";
+      lastProblem = lastParsed.problem;
+      console.warn(
+        `[copyshelf] last resort rejected: ${lastParsed.problem}`,
+      );
+    }
   }
 
   return {

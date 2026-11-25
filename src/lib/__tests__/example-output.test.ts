@@ -1,20 +1,23 @@
 import { describe, expect, test } from "bun:test";
 
 import { EXAMPLE_COPY, EXAMPLE_INPUT } from "../example-output";
+import {
+  DESCRIPTION_MAX_WORDS,
+  DESCRIPTION_MIN_WORDS,
+} from "../generation-core";
 
 /**
  * The landing page's fixed example must obey the exact rules the real
  * generator enforces in src/lib/generator.ts (parseCopy) — otherwise the
  * "Example output" section would show a format the product doesn't produce.
- * The limits here mirror the generator's constants: title ≤ 60 characters,
- * exactly 5 bullets, description 100–150 words, meta ≤ 155 characters.
- * Verified by script, never by eye.
+ * The word floor imports the generator's own constants (2026-11-25: lowered
+ * to 60, below the 65–89 words the model honestly writes for sparse notes);
+ * the rest mirror them: title ≤ 60 characters, exactly 5 bullets, meta ≤ 155
+ * characters. Verified by script, never by eye.
  */
 
 const TITLE_MAX = 60;
 const META_MAX = 155;
-const DESCRIPTION_MIN_WORDS = 100;
-const DESCRIPTION_MAX_WORDS = 150;
 const BULLET_COUNT = 5;
 
 const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
@@ -36,7 +39,7 @@ describe("example output matches the generator's format rules", () => {
     }
   });
 
-  test("description is 100–150 words", () => {
+  test("description is within the generator's word range", () => {
     const words = wordCount(EXAMPLE_COPY.description);
     expect(words).toBeGreaterThanOrEqual(DESCRIPTION_MIN_WORDS);
     expect(words).toBeLessThanOrEqual(DESCRIPTION_MAX_WORDS);

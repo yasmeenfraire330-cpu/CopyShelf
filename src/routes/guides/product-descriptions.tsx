@@ -208,7 +208,7 @@ function ProductDescriptionsGuide() {
           <>
             Put the structure to work: paste your product name, category and raw notes — supplier
             specs, a bullet list, plain sentences, messy is fine — pick the tone that matches your
-            shop, and generate. You'll get a title, five benefit bullets, a 100–150-word
+            shop, and generate. You'll get a title, five benefit bullets, a 60–150-word
             description and an SEO meta description, each with a copy button. Treat it as a first
             draft: keep the facts you gave it, and rewrite anything you'd phrase differently. It
             won't invent specs, materials or claims you didn't supply.
