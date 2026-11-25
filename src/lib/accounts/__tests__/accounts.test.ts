@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import { FakeDb } from "./fake-db";
 import { hashPassword, PASSWORD_MIN_LENGTH, passwordHasherName, verifyPassword } from "../password";
-import { DAILY_GENERATION_CAP, resolveGenerationAllowance } from "../quota";
+import { PRO_DAILY_GENERATION_CAP, resolveGenerationAllowance } from "../quota";
+import { claimFreeGeneration, settleFreeGeneration } from "../free-credit";
 import { saveGeneration, listGenerations } from "../save";
 import { ensureSchema, resetSchemaCache, SCHEMA_STATEMENTS } from "../schema";
 import {
@@ -244,65 +245,57 @@ describe("sessions", () => {
   });
 });
 
-describe("daily generation cap", () => {
-  test("the named constant is the cap the product shows", () => {
-    expect(DAILY_GENERATION_CAP).toBe(20);
+describe("free generation credit (read-only allowance)", () => {
+  test("the Pro guard's named constant is unchanged", () => {
+    expect(PRO_DAILY_GENERATION_CAP).toBe(500);
   });
 
-  test("allows exactly 20 generations and refuses the 21st", async () => {
+  test("a fresh free account is allowed its one credit; once a success exists it is used up", async () => {
     const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
     const userId = created.user.id;
 
-    // Requests 1..20 are allowed: each one starts with 0..19 generations saved,
-    // then saves its own row. Request 21 is the first refusal.
-    for (let savedBefore = 0; savedBefore < DAILY_GENERATION_CAP; savedBefore += 1) {
-      const allowance = await resolveGenerationAllowance({
-        db: fake.sql,
-        user: created.user,
-        now: ISO_NOW,
-      });
-      expect(allowance.allowed).toBe(true);
-      if (!allowance.allowed) continue;
-      expect(allowance.mode).toBe("account");
-      if (allowance.mode !== "account") continue;
-      expect(allowance.used).toBe(savedBefore);
-      expect(allowance.remaining).toBe(DAILY_GENERATION_CAP - savedBefore);
-
-      seedGenerations(fake, userId, 1, ISO_NOW);
-    }
-    expect(fake.generations).toHaveLength(DAILY_GENERATION_CAP);
-
-    // The 21st request, with 20 already saved today, is refused.
-    const refusal = await resolveGenerationAllowance({
+    const fresh = await resolveGenerationAllowance({
       db: fake.sql,
       user: created.user,
       now: ISO_NOW,
     });
-    expect(refusal.allowed).toBe(false);
-    if (refusal.allowed) return;
-    expect(refusal.mode).toBe("account");
-    expect(refusal.used).toBe(DAILY_GENERATION_CAP);
-    expect(refusal.message).toContain(String(DAILY_GENERATION_CAP));
-    // Real hours until midnight UTC, never a made-up number.
-    expect(refusal.hoursUntilReset).toBe(12);
-    expect(refusal.message).toContain("about 12 hours");
-    expect(refusal.message).toContain("resets in");
+    expect(fresh.allowed).toBe(true);
+    if (!fresh.allowed || fresh.mode !== "account") return;
+    expect(fresh.used).toBe(0);
+    expect(fresh.remaining).toBe(1);
+
+    // The claim succeeds, the generation succeeds, and the claim is spent.
+    const claim = await claimFreeGeneration(fake.sql, userId);
+    if (!claim.claimed) throw new Error("fresh account must claim");
+    seedGenerations(fake, userId, 1, ISO_NOW);
+    await settleFreeGeneration(fake.sql, claim.claim, "success");
+
+    const spent = await resolveGenerationAllowance({
+      db: fake.sql,
+      user: created.user,
+      now: ISO_NOW,
+    });
+    expect(spent.allowed).toBe(false);
+    if (spent.allowed) return;
+    expect(spent.used).toBe(1);
+    expect(spent.cap).toBe(1);
+    expect(spent.message).toContain("1 free generation per account");
   });
 
-  test("yesterday's generations do not count against today", async () => {
+  test("a free account's credit counts generations ever, not per UTC day", async () => {
     const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
-    seedGenerations(fake, created.user.id, DAILY_GENERATION_CAP, ISO_NOW - DAY_MS);
+    seedGenerations(fake, created.user.id, 1, ISO_NOW - DAY_MS);
 
     const allowance = await resolveGenerationAllowance({
       db: fake.sql,
       user: created.user,
       now: ISO_NOW,
     });
-    expect(allowance.allowed).toBe(true);
-    if (!allowance.allowed || allowance.mode !== "account") return;
-    expect(allowance.used).toBe(0);
+    expect(allowance.allowed).toBe(false);
+    if (allowance.allowed || allowance.mode !== "account") return;
+    expect(allowance.used).toBe(1);
   });
 
   test("one account's usage does not count against another account", async () => {
@@ -310,7 +303,7 @@ describe("daily generation cap", () => {
     const second = await signUpUser(fake.sql, { email: "b@example.com", password: PASSWORD });
     if (!first.ok || !second.ok) throw new Error("setup failed");
 
-    seedGenerations(fake, first.user.id, DAILY_GENERATION_CAP, ISO_NOW);
+    seedGenerations(fake, first.user.id, 1, ISO_NOW);
     const capped = await resolveGenerationAllowance({ db: fake.sql, user: first.user, now: ISO_NOW });
     const free = await resolveGenerationAllowance({ db: fake.sql, user: second.user, now: ISO_NOW });
 
@@ -318,7 +311,7 @@ describe("daily generation cap", () => {
     expect(free.allowed).toBe(true);
   });
 
-  test("an anonymous request is unaffected by the per-account cap", async () => {
+  test("an anonymous request is unaffected by the per-account allowance", async () => {
     // Every statement throws: if the anonymous path touched the database at all,
     // this would fail.
     fake.failOn = /.*/;
@@ -424,12 +417,12 @@ describe("pro allowance", () => {
   });
   const freeUser = (): PublicUser => ({ ...proUser(), isPro: false, email: "free@example.com" });
 
-  test("a pro account may generate well past the free cap", async () => {
-    seedGenerations(fake, proUser().id, DAILY_GENERATION_CAP, ISO_NOW);
+  test("a pro account may generate well past the free credit", async () => {
+    seedGenerations(fake, proUser().id, 20, ISO_NOW);
     const allowance = await resolveGenerationAllowance({ db: fake.sql, user: proUser(), now: ISO_NOW });
     expect(allowance.allowed).toBe(true);
     if (!allowance.allowed || allowance.mode !== "account") return;
-    expect(allowance.used).toBe(DAILY_GENERATION_CAP);
+    expect(allowance.used).toBe(20);
     expect(allowance.cap).toBe(500);
   });
 
@@ -443,11 +436,12 @@ describe("pro allowance", () => {
     expect(refusal.message).toContain("resets in");
   });
 
-  test("a free account is still refused at 20", async () => {
-    seedGenerations(fake, freeUser().id, DAILY_GENERATION_CAP, ISO_NOW);
+  test("a free account is refused once it has one successful generation", async () => {
+    seedGenerations(fake, freeUser().id, 1, ISO_NOW);
     const refusal = await resolveGenerationAllowance({ db: fake.sql, user: freeUser(), now: ISO_NOW });
     expect(refusal.allowed).toBe(false);
     if (refusal.allowed) return;
-    expect(refusal.cap).toBe(DAILY_GENERATION_CAP);
+    expect(refusal.cap).toBe(1);
+    expect(refusal.message).toContain("1 free generation per account");
   });
 });

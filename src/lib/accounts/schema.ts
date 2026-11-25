@@ -148,6 +148,22 @@ const STATEMENTS: string[] = [
    )`,
   `create index if not exists purchases_account_idx on purchases (account_id)`,
   `create index if not exists purchases_subscription_idx on purchases (stripe_subscription_id)`,
+  // Free-tier credit (see free-credit.ts, 2026-11-25): ONE successful
+  // generation per free account, ever. The primary key on user_id is the
+  // serialization point — `insert ... on conflict (user_id) do nothing
+  // returning` claims the credit atomically, so two concurrent requests can
+  // never both generate. A claim is released on a failed generation and marked
+  // state='spent' on a successful one; `generations` rows (successes only)
+  // are the other spend record, which is also what makes accounts created
+  // before this change show as used up with no backfill. `on delete cascade`
+  // follows the account out when it is deleted.
+  `create table if not exists free_generation_claims (
+     id uuid primary key default gen_random_uuid(),
+     user_id uuid not null unique references users (id) on delete cascade,
+     state text not null default 'claimed',
+     claimed_at timestamptz not null default now(),
+     spent_at timestamptz
+   )`,
 ];
 
 /** Run the DDL straight through. Always safe to call; never cached. */

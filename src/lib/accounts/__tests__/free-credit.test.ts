@@ -1,0 +1,315 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+
+import { FakeDb } from "./fake-db";
+import {
+  FREE_CREDIT_BUSY_MESSAGE,
+  FREE_CREDIT_SPENT_MESSAGE,
+  FREE_GENERATION_CAP,
+  STALE_CLAIM_MS,
+  claimFreeGeneration,
+  inspectFreeCredit,
+  settleFreeGeneration,
+  type FreeCreditClaim,
+} from "../free-credit";
+import { resolveGenerationAllowance, usageForSession } from "../quota";
+import { saveGeneration } from "../save";
+import { resetSchemaCache } from "../schema";
+import { signUpUser } from "../users";
+import type { CopyBlocks, GenerationInput } from "~/lib/tones";
+import type { PublicUser } from "../types";
+
+/**
+ * The owner's rule of 2026-11-25: a signed-in FREE account gets exactly ONE
+ * successful generation, ever — enforced server-side, atomically, and never
+ * spent by a failed attempt. These are the five tests the owner named, run
+ * against FakeDb (no database server, no model, no network):
+ *
+ *   1. first use — one generation succeeds, the second is refused;
+ *   2. failed generation, then retry — the credit is still there;
+ *   3. second attempt after success — refused server-side;
+ *   4. concurrent requests — exactly one generation, one refusal, one row;
+ *   5. existing account with a prior success — used up on first visit.
+ */
+
+const PASSWORD = "Sunflower-Passw0rd!";
+
+let fake: FakeDb;
+
+beforeEach(() => {
+  fake = new FakeDb();
+  resetSchemaCache();
+});
+
+let emailCounter = 0;
+async function freshFreeAccount(): Promise<PublicUser> {
+  emailCounter += 1;
+  const result = await signUpUser(fake.sql, {
+    email: `free-${String(emailCounter)}@example.com`,
+    password: PASSWORD,
+  });
+  if (!result.ok) throw new Error("sign-up failed in test setup");
+  return result.user;
+}
+
+const SAMPLE_INPUT: GenerationInput = {
+  productName: "Stoneware Coffee Mug",
+  category: "Kitchen",
+  rawNotes: "Hand-thrown 350ml stoneware mug, speckled glaze, dishwasher safe.",
+  targetCustomer: "Home coffee drinkers",
+  tone: "confident",
+  includeWords: "hand-thrown",
+};
+
+const SAMPLE_OUTPUTS: CopyBlocks = {
+  title: "A stoneware mug for slow mornings",
+  bullets: ["a", "b", "c", "d", "e"],
+  description: "A description.",
+  metaDescription: "A meta description.",
+};
+
+/** The database record a real successful generation leaves behind. */
+async function recordSuccess(user: PublicUser, claim: FreeCreditClaim): Promise<void> {
+  const outcome = await saveGeneration(fake.sql, user.id, SAMPLE_INPUT, SAMPLE_OUTPUTS);
+  expect(outcome.saved).toBe(true);
+  await settleFreeGeneration(fake.sql, claim, "success");
+}
+
+describe("1 — first use: one generation succeeds, the second is refused", () => {
+  test("a fresh account claims its credit, generates, and is then used up", async () => {
+    const user = await freshFreeAccount();
+
+    const first = await claimFreeGeneration(fake.sql, user.id);
+    expect(first.claimed).toBe(true);
+
+    // The generation succeeds: one row saved, the claim marked spent.
+    if (!first.claimed) return;
+    await recordSuccess(user, first.claim);
+    expect(fake.generations).toHaveLength(1);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
+
+    // The second attempt is refused server-side, with honest copy.
+    const second = await claimFreeGeneration(fake.sql, user.id);
+    expect(second.claimed).toBe(false);
+    if (second.claimed) return;
+    expect(second.reason).toBe("spent");
+    expect(second.message).toBe(FREE_CREDIT_SPENT_MESSAGE);
+    expect(second.message).toContain("1 free generation per account");
+
+    // And the read-only gate the endpoint checks first says the same thing.
+    const allowance = await resolveGenerationAllowance({ db: fake.sql, user });
+    expect(allowance.allowed).toBe(false);
+    if (allowance.allowed) return;
+    expect(allowance.reason).toBe("free_credit_spent");
+    expect(allowance.used).toBe(1);
+    expect(allowance.cap).toBe(FREE_GENERATION_CAP);
+    expect(allowance.message).toContain("1 free generation per account");
+    // Still exactly one generation row — the refusal wrote nothing.
+    expect(fake.generations).toHaveLength(1);
+  });
+});
+
+describe("2 — failed generation, then retry: the credit is still there", () => {
+  test("a model failure releases the claim and the retry succeeds", async () => {
+    const user = await freshFreeAccount();
+
+    const first = await claimFreeGeneration(fake.sql, user.id);
+    expect(first.claimed).toBe(true);
+    if (!first.claimed) return;
+
+    // The model call fails (error, timeout, or rejected output): nothing is
+    // saved, and the claim is released instead of marked spent.
+    await settleFreeGeneration(fake.sql, first.claim, "failure");
+    expect(fake.generations).toHaveLength(0);
+    expect(fake.freeGenerationClaims).toHaveLength(0);
+
+    // The retry claims again and succeeds.
+    const retry = await claimFreeGeneration(fake.sql, user.id);
+    expect(retry.claimed).toBe(true);
+    if (!retry.claimed) return;
+    await recordSuccess(user, retry.claim);
+    expect(fake.generations).toHaveLength(1);
+
+    // Only now is the account used up.
+    const spent = await inspectFreeCredit(fake.sql, user.id);
+    expect(spent.credit).toBe("spent");
+  });
+
+  test("a rejected-output failure (never shipped) does not spend the credit either", async () => {
+    const user = await freshFreeAccount();
+    const first = await claimFreeGeneration(fake.sql, user.id);
+    expect(first.claimed).toBe(true);
+    if (!first.claimed) return;
+
+    await settleFreeGeneration(fake.sql, first.claim, "failure");
+    const state = await inspectFreeCredit(fake.sql, user.id);
+    expect(state.credit).toBe("available");
+  });
+});
+
+describe("3 — second attempt after success is refused with a valid session", () => {
+  test("the refusal is the server's decision, not a UI state", async () => {
+    const user = await freshFreeAccount();
+    const first = await claimFreeGeneration(fake.sql, user.id);
+    expect(first.claimed).toBe(true);
+    if (!first.claimed) return;
+    await recordSuccess(user, first.claim);
+
+    // A second request on the SAME signed-in account: the claim is the
+    // server-side gate — it refuses before any model call could run.
+    const second = await claimFreeGeneration(fake.sql, user.id);
+    expect(second).toEqual({
+      claimed: false,
+      reason: "spent",
+      message: FREE_CREDIT_SPENT_MESSAGE,
+    });
+    expect(fake.generations).toHaveLength(1);
+
+    // The usage counter reads 1 of 1 — the generator shows the used-up state.
+    const snapshot = await usageForSession(fake.sql, user);
+    expect(snapshot).toEqual({ signedIn: true, isPro: false, used: 1, cap: 1 });
+  });
+});
+
+describe("4 — concurrent requests: exactly one generation, one refusal, one row", () => {
+  test("two simultaneous claims on a fresh account: one wins, one is refused", async () => {
+    const user = await freshFreeAccount();
+
+    // Both requests claim at the same moment. The claim is a single
+    // `insert ... on conflict (user_id) do nothing returning` — the database
+    // itself refuses the second, with no read-then-write anywhere.
+    const [a, b] = await Promise.all([
+      claimFreeGeneration(fake.sql, user.id),
+      claimFreeGeneration(fake.sql, user.id),
+    ]);
+
+    const winners = [a, b].filter((outcome) => outcome.claimed);
+    const refusals = [a, b].filter((outcome) => !outcome.claimed);
+    expect(winners).toHaveLength(1);
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]).toMatchObject({ claimed: false });
+
+    // Exactly one generation runs and lands as one row.
+    const winner = winners[0];
+    if (!winner || !winner.claimed) return;
+    await recordSuccess(user, winner.claim);
+    expect(fake.generations).toHaveLength(1);
+    expect(fake.generations[0]?.user_id).toBe(user.id);
+
+    // The refusal was the honest spent/busy story, not a silent pass.
+    const loser = refusals[0];
+    if (!loser || loser.claimed) return;
+    expect(["spent", "busy"]).toContain(loser.reason);
+  });
+
+  test("a lost claim is still available once the winner's attempt fails", async () => {
+    const user = await freshFreeAccount();
+    const [a, b] = await Promise.all([
+      claimFreeGeneration(fake.sql, user.id),
+      claimFreeGeneration(fake.sql, user.id),
+    ]);
+    if (!a.claimed) {
+      // b won; release b's attempt as a failure and a must be able to claim.
+      if (!b.claimed) throw new Error("neither claim won");
+      await settleFreeGeneration(fake.sql, b.claim, "failure");
+    } else if (b.claimed) {
+      throw new Error("both claims won — the atomic gate failed");
+    } else {
+      await settleFreeGeneration(fake.sql, a.claim, "failure");
+    }
+    const retry = await claimFreeGeneration(fake.sql, user.id);
+    expect(retry.claimed).toBe(true);
+  });
+});
+
+describe("5 — existing account with a prior successful generation is used up", () => {
+  test("no backfill: the existing generations row is the spend record", async () => {
+    const user = await freshFreeAccount();
+    // An account created before the change: one successful generation saved
+    // by the old daily-cap code, no claim row anywhere.
+    await saveGeneration(fake.sql, user.id, SAMPLE_INPUT, SAMPLE_OUTPUTS);
+    expect(fake.freeGenerationClaims).toHaveLength(0);
+
+    const firstVisit = await claimFreeGeneration(fake.sql, user.id);
+    expect(firstVisit.claimed).toBe(false);
+    if (firstVisit.claimed) return;
+    expect(firstVisit.reason).toBe("spent");
+    expect(firstVisit.message).toContain("1 free generation per account");
+
+    const state = await inspectFreeCredit(fake.sql, user.id);
+    expect(state.credit).toBe("spent");
+    // No new claim row was created for the used-up account.
+    expect(fake.freeGenerationClaims).toHaveLength(0);
+  });
+});
+
+describe("the gate's edges", () => {
+  test("an in-flight claim refuses a parallel request as busy, not spent", async () => {
+    const user = await freshFreeAccount();
+    const first = await claimFreeGeneration(fake.sql, user.id);
+    expect(first.claimed).toBe(true);
+
+    // A second request while the first is still generating (fresh claim, no
+    // success row yet): refused as busy — nothing is spent, so the message
+    // must not claim otherwise.
+    const parallel = await claimFreeGeneration(fake.sql, user.id);
+    expect(parallel).toEqual({
+      claimed: false,
+      reason: "busy",
+      message: FREE_CREDIT_BUSY_MESSAGE,
+    });
+
+    // And the read-only gate reports the same busy state with used: 0.
+    const allowance = await resolveGenerationAllowance({ db: fake.sql, user });
+    expect(allowance.allowed).toBe(false);
+    if (allowance.allowed) return;
+    expect(allowance.reason).toBe("free_credit_busy");
+    expect(allowance.used).toBe(0);
+  });
+
+  test("a claim orphaned by a crashed process is reclaimed after the stale window", async () => {
+    const user = await freshFreeAccount();
+    const orphanId = "00000000-0000-4000-8000-dddddddd-000000000001";
+    const orphanAt = new Date(Date.now() - (STALE_CLAIM_MS + 60_000)).toISOString();
+    fake.freeGenerationClaims.push({
+      id: orphanId,
+      user_id: user.id,
+      state: "claimed",
+      claimed_at: orphanAt,
+      spent_at: null,
+    });
+
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    expect(claim.claimed).toBe(true);
+    // The orphan's row is gone and exactly one fresh claim exists.
+    expect(fake.freeGenerationClaims).toHaveLength(1);
+    if (!claim.claimed) return;
+    expect(claim.claim.claimedAt).not.toBe(orphanAt);
+    expect(claim.claim.id).not.toBe(orphanId);
+
+    // A settle from the OLD request cannot release the NEW claim: every
+    // settle is conditional on the claim row's own id.
+    await settleFreeGeneration(
+      fake.sql,
+      { id: orphanId, userId: user.id, claimedAt: orphanAt },
+      "failure",
+    );
+    expect(fake.freeGenerationClaims).toHaveLength(1);
+  });
+
+  test("a spent claim with no saved row is still used up (the save failed)", async () => {
+    const user = await freshFreeAccount();
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    if (!claim.claimed) throw new Error("fresh account must claim");
+    await settleFreeGeneration(fake.sql, claim.claim, "success");
+    // The copy was delivered even though the history save failed, so the
+    // spend stands with no generations row.
+    const state = await inspectFreeCredit(fake.sql, user.id);
+    expect(state.credit).toBe("spent");
+  });
+
+  test("a database failure at claim time is an error, never a silent pass", async () => {
+    const user = await freshFreeAccount();
+    fake.failOn = /free_generation_claims/;
+    await expect(claimFreeGeneration(fake.sql, user.id)).rejects.toThrow();
+  });
+});

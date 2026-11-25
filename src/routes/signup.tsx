@@ -7,7 +7,7 @@ import { LivingLogo } from "~/components/LivingLogo";
 
 const PAGE_TITLE = "Create your account — CopyShelf";
 const PAGE_DESCRIPTION =
-  "Create a free CopyShelf account — twenty generations a day, no card needed.";
+  "Create a free CopyShelf account — 1 free generation per account, no card needed.";
 
 export const Route = createFileRoute("/signup")({
   head: () => ({

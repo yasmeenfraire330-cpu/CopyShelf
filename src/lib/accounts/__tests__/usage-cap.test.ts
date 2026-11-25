@@ -2,18 +2,19 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import { FakeDb } from "./fake-db";
 import {
-  DAILY_GENERATION_CAP,
   PRO_DAILY_GENERATION_CAP,
   accountCapFailure,
   resolveGenerationAllowance,
   usageForSession,
 } from "../quota";
+import { FREE_CREDIT_SPENT_MESSAGE, FREE_GENERATION_CAP } from "../free-credit";
 import { resetSchemaCache } from "../schema";
 import { signUpUser } from "../users";
 import type { PublicUser } from "../types";
 
 /**
- * Cap-messaging and usage-count tests: what a capped account is told, what the
+ * Cap-messaging and usage-count tests: what an account at its allowance is
+ * told (the free one-generation credit, Pro's 500/day guard), what the
  * generate endpoint's account-cap refusal carries on the wire, and what the
  * generator's usage counter is allowed to show. Runs against FakeDb — no
  * database server, no model, no network.
@@ -64,12 +65,18 @@ function seedGenerations(userId: string, count: number): void {
 }
 
 describe("usageForSession (the generator's counter data)", () => {
-  test("a signed-in free account sees its real count against the free cap", async () => {
+  test("a free account with any successful generation reads 1 of 1", async () => {
     const user = await signedUpUser();
-    seedGenerations(user.id, 7);
+    seedGenerations(user.id, 7); // e.g. an account created before the one-generation rule
 
     const snapshot = await usageForSession(fake.sql, user);
-    expect(snapshot).toEqual({ signedIn: true, isPro: false, used: 7, cap: DAILY_GENERATION_CAP });
+    expect(snapshot).toEqual({ signedIn: true, isPro: false, used: 1, cap: FREE_GENERATION_CAP });
+  });
+
+  test("a free account with no generation reads 0 of 1", async () => {
+    const user = await signedUpUser();
+    const snapshot = await usageForSession(fake.sql, user);
+    expect(snapshot).toEqual({ signedIn: true, isPro: false, used: 0, cap: FREE_GENERATION_CAP });
   });
 
   test("a Pro account's counter reads against the Pro cap, not the free one", async () => {
@@ -86,7 +93,7 @@ describe("usageForSession (the generator's counter data)", () => {
     });
   });
 
-  test("generations from before today are not counted", async () => {
+  test("a free account's credit counts every success, including before today", async () => {
     const user = await signedUpUser();
     fake.generations.push({
       id: "yesterday",
@@ -97,6 +104,21 @@ describe("usageForSession (the generator's counter data)", () => {
     });
 
     const snapshot = await usageForSession(fake.sql, user);
+    expect(snapshot.signedIn && snapshot.used).toBe(1);
+  });
+
+  test("a Pro account counts only today's generations", async () => {
+    const user = await signedUpUser();
+    const proUser: PublicUser = { ...user, isPro: true };
+    fake.generations.push({
+      id: "yesterday",
+      user_id: user.id,
+      inputs: {},
+      outputs: {},
+      created_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    });
+
+    const snapshot = await usageForSession(fake.sql, proUser);
     expect(snapshot.signedIn && snapshot.used).toBe(0);
   });
 
@@ -120,15 +142,15 @@ describe("usageForSession (the generator's counter data)", () => {
 });
 
 describe("accountCapFailure (the account-cap refusal on the wire)", () => {
-  test("carries the caller's own numbers, plan, and the visitor-facing message", () => {
+  test("the free credit's spent refusal carries the caller's numbers and the upgrade flag", () => {
     const refusal = accountCapFailure(
       {
         allowed: false,
         mode: "account",
-        used: 20,
-        cap: 20,
-        hoursUntilReset: 9,
-        message: "You've used all 20 generations your account gets today. Your allowance resets in about 9 hours.",
+        used: 1,
+        cap: 1,
+        message: FREE_CREDIT_SPENT_MESSAGE,
+        reason: "free_credit_spent",
       },
       false,
     );
@@ -136,10 +158,9 @@ describe("accountCapFailure (the account-cap refusal on the wire)", () => {
     expect(refusal.ok).toBe(false);
     expect(refusal.code).toBe("account_cap");
     expect(refusal.isPro).toBe(false);
-    expect(refusal.used).toBe(20);
-    expect(refusal.cap).toBe(DAILY_GENERATION_CAP);
-    expect(refusal.message).toContain("20");
-    expect(refusal.message).toContain("resets");
+    expect(refusal.used).toBe(1);
+    expect(refusal.cap).toBe(FREE_GENERATION_CAP);
+    expect(refusal.message).toContain("1 free generation per account");
   });
 
   test("a Pro account's refusal is marked isPro so the UI shows no upgrade panel", () => {
@@ -160,29 +181,32 @@ describe("accountCapFailure (the account-cap refusal on the wire)", () => {
   });
 });
 
-describe("daily-cap messaging at the endpoint's check", () => {
-  test("a free account at 20 of 20 is refused with the real cap and reset time", async () => {
+describe("the allowance check the endpoint runs first", () => {
+  test("a free account whose one generation is spent is refused, with no reset time", async () => {
     const user = await signedUpUser();
-    seedGenerations(user.id, DAILY_GENERATION_CAP);
+    seedGenerations(user.id, 1);
 
     const allowance = await resolveGenerationAllowance({ db: fake.sql, user, now: NOW });
     expect(allowance.allowed).toBe(false);
     if (allowance.allowed) return;
-    expect(allowance.used).toBe(DAILY_GENERATION_CAP);
-    expect(allowance.cap).toBe(DAILY_GENERATION_CAP);
-    expect(allowance.hoursUntilReset).toBe(12);
-    expect(allowance.message).toContain("20");
+    expect(allowance.used).toBe(1);
+    expect(allowance.cap).toBe(FREE_GENERATION_CAP);
+    expect(allowance.reason).toBe("free_credit_spent");
+    expect(allowance.message).toContain("1 free generation per account");
+    // A spent credit never resets, so no "resets in" promise is made.
+    expect(allowance.hoursUntilReset).toBeUndefined();
+    expect(allowance.message).not.toContain("resets in");
   });
 
-  test("a free account below the cap is allowed, with its remaining count", async () => {
+  test("a fresh free account is allowed, with its one credit still to spend", async () => {
     const user = await signedUpUser();
-    seedGenerations(user.id, 19);
 
     const allowance = await resolveGenerationAllowance({ db: fake.sql, user, now: NOW });
     expect(allowance).toMatchObject({
       allowed: true,
       mode: "account",
-      used: 19,
+      used: 0,
+      cap: 1,
       remaining: 1,
     });
   });
@@ -200,7 +224,7 @@ describe("daily-cap messaging at the endpoint's check", () => {
     expect(allowance.message).toContain("500");
   });
 
-  test("an anonymous caller is passed through to the IP limiter, untouched", async () => {
+  test("an anonymous caller is passed through, untouched", async () => {
     const allowance = await resolveGenerationAllowance({ db: fake.sql, user: null, now: NOW });
     expect(allowance).toEqual({ allowed: true, mode: "anonymous" });
   });

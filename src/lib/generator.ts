@@ -5,18 +5,21 @@ import {
   accountCapFailure,
   resolveGenerationAllowance,
 } from "~/lib/accounts/quota";
+import {
+  claimFreeGeneration,
+  settleFreeGeneration,
+  SIGNIN_REQUIRED_MESSAGE,
+  type FreeCreditClaim,
+} from "~/lib/accounts/free-credit";
 import { saveGeneration } from "~/lib/accounts/save";
 import { resolveSessionUser } from "~/lib/accounts/server";
 import {
+  type AttemptOutcome,
   type ModelReply,
   runGenerationAttempts,
   wordCount,
 } from "~/lib/generation-core";
-import {
-  limitMessage,
-  reserveGenerationSlot,
-  reserveSiteSlot,
-} from "~/lib/rate-limit";
+import { limitMessage, reserveSiteSlot } from "~/lib/rate-limit";
 import {
   TONES,
   type CopyBlocks,
@@ -40,6 +43,13 @@ import {
  * (`TONES`, tone/input/copy-block types) live in `~/lib/tones` — client
  * components import them from there, never from this module, whose import
  * graph is server-only.
+ *
+ * Who may generate (owner rule, 2026-11-25): a signed-in FREE account gets
+ * exactly ONE successful generation, ever, claimed atomically from the
+ * database before any model call and released again if the generation fails;
+ * a signed-out visitor is shown the sign-in prompt instead of a generation;
+ * Pro keeps its 500/day abuse guard. The site-wide hourly ceiling still
+ * applies to every signed-in caller.
  */
 
 export type GenerationSuccess = {
@@ -55,16 +65,17 @@ export type GenerationFailureCode =
   | "timeout"
   | "invalid_input"
   | "rate_limited"
-  | "account_cap";
+  | "account_cap"
+  | "signin_required";
 
 export type GenerationFailure = {
   ok: false;
   code: GenerationFailureCode;
   message: string;
   /**
-   * Present only on `account_cap`: the caller's own numbers for the day and
-   * which plan they are on, so the UI can show the upgrade panel for a free
-   * account and the plain message for a Pro account hitting its abuse guard.
+   * Present only on `account_cap`: the caller's own numbers and plan, so the
+   * UI can show the upgrade panel for a free account whose credit is spent
+   * and the plain message for a Pro account hitting its abuse guard.
    */
   used?: number;
   cap?: number;
@@ -275,26 +286,7 @@ async function callModel(args: {
   return { content };
 }
 
-/**
- * Identify the caller for the in-memory limiter. Behind the platform's proxy the
- * real address is in `x-forwarded-for`, so ask h3 for that variant; if it can't be
- * read we fall back to a single shared bucket rather than failing the request.
- */
-async function callerKey(): Promise<string> {
-  try {
-    const { getRequestIP } = await import("@tanstack/react-start/server");
-    const ip = getRequestIP({ xForwardedFor: true });
-    return ip?.trim() || "unknown";
-  } catch (error) {
-    console.error(
-      "[copyshelf] could not read caller address for rate limiting",
-      error,
-    );
-    return "unknown";
-  }
-}
-
-/** Set the wire status for refusals so bots and monitors see a real 429. */
+/** Set the wire status for refusals so bots and monitors see a real status code. */
 async function setRefusalStatus(status: number): Promise<void> {
   try {
     const { setResponseStatus } = await import("@tanstack/react-start/server");
@@ -310,118 +302,196 @@ export const generateCopy = createServerFn({ method: "POST" })
     // Cost guard first: it must hold whether or not the model is reachable, and it
     // must never let a burst of requests through to the paid provider.
     //
-    // Signed-in merchants are governed by their account's daily allowance (and the
-    // site-wide ceiling); anonymous visitors stay on the per-IP limiter. Resolving
-    // the session is best-effort: no database or a bad cookie simply means
-    // "anonymous", never an error for the visitor.
+    // The free credit lives on an ACCOUNT (one successful generation per
+    // account, ever), so a signed-out visitor gets the sign-in prompt instead
+    // of a generation — nothing is metered per cookie, header or device.
+    // Resolving the session is best-effort: no database or a bad cookie simply
+    // means "anonymous", never an error for the visitor.
     const account = isDatabaseConfigured() ? await resolveSessionUser() : null;
 
-    if (account) {
-      let allowance;
+    if (!account) {
+      await setRefusalStatus(403);
+      return {
+        ok: false,
+        code: "signin_required",
+        message: SIGNIN_REQUIRED_MESSAGE,
+      };
+    }
+
+    // The site-wide hourly ceiling applies to every signed-in caller, free and
+    // Pro alike — one account must not be able to spend the whole site's budget.
+    const siteDecision = reserveSiteSlot();
+    if (!siteDecision.allowed) {
+      console.warn(
+        `[copyshelf] generation refused by site-wide limit (wait=${String(siteDecision.retryAfterMinutes)}m)`,
+      );
+      await setRefusalStatus(429);
+      return {
+        ok: false,
+        code: "rate_limited",
+        message: limitMessage(siteDecision),
+      };
+    }
+
+    // The account's own allowance. For Pro this is the 500/day abuse guard
+    // (unchanged); for a free account it is a read-only look at the one
+    // credit, which refuses an already-spent or in-flight account with the
+    // credit's own copy before anything is claimed.
+    let allowance;
+    try {
+      allowance = await resolveGenerationAllowance({ db, user: account });
+    } catch (error) {
+      // Refuse rather than uncap when the allowance can't be checked.
+      console.error("[copyshelf] could not check account allowance", error);
+      await setRefusalStatus(429);
+      return {
+        ok: false,
+        code: "rate_limited",
+        message:
+          "We couldn't confirm your account's allowance just now, so nothing was generated. Please try again in a moment.",
+      };
+    }
+
+    if (!allowance.allowed) {
+      await setRefusalStatus(429);
+      // A free account whose generation is merely in flight gets the
+      // try-again panel, not the upgrade panel — nothing is spent yet.
+      if (allowance.reason === "free_credit_busy") {
+        console.warn(
+          `[copyshelf] generation refused: free credit in use (${String(allowance.used)}/${String(allowance.cap)})`,
+        );
+        return {
+          ok: false,
+          code: "rate_limited",
+          message: allowance.message,
+        };
+      }
+      console.warn(
+        `[copyshelf] generation refused: account allowance reached (${String(allowance.used)}/${String(allowance.cap)})`,
+      );
+      return accountCapFailure(allowance, account.isPro);
+    }
+
+    // Free accounts claim their one credit atomically BEFORE any model call —
+    // the database's primary key on the claim is what keeps two concurrent
+    // requests from both generating. Pro has no claim to take.
+    let activeClaim: FreeCreditClaim | null = null;
+    if (!account.isPro) {
+      let claim;
       try {
-        allowance = await resolveGenerationAllowance({ db, user: account });
+        claim = await claimFreeGeneration(db, account.id);
       } catch (error) {
-        // Refuse rather than uncap when the allowance can't be checked.
-        console.error("[copyshelf] could not check account allowance", error);
+        console.error("[copyshelf] could not claim the free generation credit", error);
         await setRefusalStatus(429);
         return {
           ok: false,
           code: "rate_limited",
           message:
-            "We couldn't confirm your account's allowance just now, so nothing was generated. Please try again in a moment.",
+            "We couldn't confirm your account's free generation just now, so nothing was generated. Please try again in a moment.",
         };
       }
-
-      if (!allowance.allowed) {
-        console.warn(
-          `[copyshelf] generation refused: account daily cap reached (${String(allowance.used)}/${String(allowance.cap)})`,
-        );
+      if (!claim.claimed) {
         await setRefusalStatus(429);
-        return accountCapFailure(allowance, account.isPro);
-      }
-
-      const siteDecision = reserveSiteSlot();
-      if (!siteDecision.allowed) {
-        console.warn(
-          `[copyshelf] generation refused by site-wide limit (wait=${String(siteDecision.retryAfterMinutes)}m)`,
-        );
-        await setRefusalStatus(429);
+        if (claim.reason === "spent") {
+          console.warn(
+            `[copyshelf] generation refused: free credit already spent (${String(account.email)})`,
+          );
+          return accountCapFailure(
+            {
+              allowed: false,
+              mode: "account",
+              used: 1,
+              cap: 1,
+              message: claim.message,
+              reason: "free_credit_spent",
+            },
+            false,
+          );
+        }
+        console.warn("[copyshelf] generation refused: free credit in use");
         return {
           ok: false,
           code: "rate_limited",
-          message: limitMessage(siteDecision),
+          message: claim.message,
         };
       }
-    } else {
-      const visitor = await callerKey();
-      const decision = reserveGenerationSlot(visitor);
-      if (!decision.allowed) {
-        console.warn(
-          `[copyshelf] generation refused by rate limit (scope=${decision.scope}, wait=${String(decision.retryAfterMinutes)}m)`,
-        );
-        await setRefusalStatus(429);
-        return {
-          ok: false,
-          code: "rate_limited",
-          message: limitMessage(decision),
-        };
-      }
+      activeClaim = claim.claim;
     }
 
     const endpoint = process.env.OPENLLM_ENDPOINT?.trim();
     const apiKey = process.env.OPENLLM_API_KEY?.trim();
 
-    if (!endpoint || !apiKey) {
-      // Detail stays in the server log; the browser gets plain, non-technical wording.
-      console.error(
-        "[copyshelf] generate called without model credentials configured",
-      );
-      return {
-        ok: false,
-        code: "not_configured",
-        message:
-          "CopyShelf isn't connected to its writing service yet, so it can't write your copy right now. The generator goes live shortly — nothing was generated.",
-      };
+    let outcome: AttemptOutcome | undefined;
+    try {
+      if (!endpoint || !apiKey) {
+        // Detail stays in the server log; the browser gets plain, non-technical wording.
+        console.error(
+          "[copyshelf] generate called without model credentials configured",
+        );
+        return {
+          ok: false,
+          code: "not_configured",
+          message:
+            "CopyShelf isn't connected to its writing service yet, so it can't write your copy right now. The generator goes live shortly — nothing was generated.",
+        };
+      }
+
+      const model = resolveModel();
+      const baseMessage = buildUserMessage(data);
+
+      // The validation path (format gate, post-generation fact check, one retry,
+      // safe failure) lives in ~/lib/generation-core and is unit-tested there.
+      // The loop only ever hands back copy that passed both gates, so failing
+      // copy can never reach the user; nothing is saved for a rejected attempt,
+      // and the credit claim is released in the finally below so a failed or
+      // rejected generation never spends the account's one free generation.
+      outcome = await runGenerationAttempts({
+        baseMessage,
+        productName: data.productName,
+        category: data.category || undefined,
+        rawNotes: data.rawNotes,
+        call: (userMessage) =>
+          callModel({ endpoint, apiKey, model, userMessage }),
+        // Saved for signed-in merchants only, and only after a validated success.
+        // saveGeneration never throws: a storage problem must not cost the
+        // merchant the copy that is already on its way to their screen.
+        onSave: (copy) => saveGeneration(db, account.id, data, copy),
+      });
+    } finally {
+      // Success marks the claim spent; any failure (model error, rejected
+      // output, timeout, nothing configured) releases it — the credit is only
+      // spent by a successful generation.
+      if (activeClaim) {
+        await settleFreeGeneration(
+          db,
+          activeClaim,
+          outcome?.ok ? "success" : "failure",
+        );
+      }
     }
 
-    const model = resolveModel();
-    const baseMessage = buildUserMessage(data);
-
-    // The validation path (format gate, post-generation fact check, one retry,
-    // safe failure) lives in ~/lib/generation-core and is unit-tested there.
-    // The loop only ever hands back copy that passed both gates, so failing
-    // copy can never reach the user; nothing is saved for a rejected attempt,
-    // so a rejected attempt never counts against the account's daily cap.
-    const outcome = await runGenerationAttempts({
-      baseMessage,
-      productName: data.productName,
-      category: data.category || undefined,
-      rawNotes: data.rawNotes,
-      call: (userMessage) =>
-        callModel({ endpoint, apiKey, model, userMessage }),
-      // Saved for signed-in merchants only, and only after a validated success.
-      // saveGeneration never throws: a storage problem must not cost the
-      // merchant the copy that is already on its way to their screen.
-      onSave: account
-        ? (copy) => saveGeneration(db, account.id, data, copy)
-        : undefined,
-    });
-
-    if (outcome.ok) {
+    if (outcome?.ok) {
       return {
         ok: true,
         copy: outcome.copy,
         analysis: {
-          model,
+          model: resolveModel(),
           attempts: outcome.attempts,
           descriptionWords: wordCount(outcome.copy.description),
         },
       };
     }
-    if (outcome.kind === "model_error") {
+    if (outcome && outcome.kind === "model_error") {
       return { ok: false, code: "model_error", message: outcome.message };
     }
     // Safe failure for both rejection reasons; the message distinguishes a
     // format problem from notes too thin to support honest copy (F1).
-    return { ok: false, code: "bad_output", message: outcome.message };
+    return {
+      ok: false,
+      code: "bad_output",
+      message:
+        outcome && outcome.kind === "rejected"
+          ? outcome.message
+          : "The writing service had a problem, so nothing was generated. Please try again.",
+    };
   });

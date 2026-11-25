@@ -60,7 +60,7 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
       </h1>
       <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
         {isSignup
-          ? "An account raises the free tier to twenty generations a day and keeps you signed in. Saved history and higher limits come with CopyShelf Pro."
+          ? "Your account is where the free credit lives — 1 free generation per account, and it keeps you signed in. Saved history and higher limits come with CopyShelf Pro."
           : "Sign in to use your account. Saved history and higher limits are part of CopyShelf Pro."}
       </p>
 

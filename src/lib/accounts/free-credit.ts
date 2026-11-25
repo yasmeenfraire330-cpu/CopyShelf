@@ -1,0 +1,231 @@
+import type { Row, Sql } from "~/lib/accounts/types";
+
+/**
+ * The free tier's one successful generation, enforced by the database.
+ *
+ * Owner rule (2026-11-25): a signed-in FREE account gets exactly one successful
+ * generation, ever — not per day, not per visitor, not per device. Pro is
+ * untouched (its 500/day abuse guard lives in `~/lib/accounts/quota`). The
+ * limit is read from the database against the authenticated account, never
+ * from a cookie or a visitor identity, so signing out, another browser and a
+ * cleared cookie all land on the same used-up account.
+ *
+ * How it stays honest under concurrency — claim first, release on failure:
+ *
+ *   1. Before any model call, the account claims its credit with a single
+ *      `insert ... on conflict (user_id) do nothing returning` — the primary
+ *      key on `user_id` is the serialization point, so two requests in flight
+ *      can never both take the one credit (no read-then-write anywhere).
+ *   2. The claim is released (`delete`) when the generation does NOT ship — a
+ *      model error, a timeout, or copy that failed the format/fact gates — so
+ *      a failure never spends the credit. On success the claim is marked
+ *      `spent` and the generation row is saved as usual; both records exist
+ *      so an account is used up the moment a success happened.
+ *   3. A claim left behind by a crashed process (held but neither released
+ *      nor spent) is treated as stale after STALE_CLAIM_MS — far longer than
+ *      the model call can legally run — and is reclaimed by the next attempt,
+ *      so a crash can never eat the account's credit permanently.
+ *
+ * Every settle is conditional on the claim row's own id, so a stale claim
+ * replaced by a newer one can never be released or spent by the request that
+ * held the old one.
+ */
+
+/** The free allowance itself: one successful generation per account, ever. */
+export const FREE_GENERATION_CAP = 1;
+
+/**
+ * A claim older than this is an orphan from a crashed process, not an
+ * in-flight request: the model call it was taken for cannot still be running
+ * (the fetch timeout is 90 s, two attempts at most). Ten minutes is a safe
+ * multiple of that worst case.
+ */
+export const STALE_CLAIM_MS = 10 * 60 * 1000;
+
+/** Visitor-facing copy for an account whose one free generation is used. */
+export const FREE_CREDIT_SPENT_MESSAGE =
+  "You've used your 1 free generation per account. CopyShelf Pro gives you 500 generations a day plus saved history.";
+
+/** Visitor-facing copy while this account's generation is still running. */
+export const FREE_CREDIT_BUSY_MESSAGE =
+  "Your 1 free generation per account is being written right now — if it doesn't produce copy, try again in a few minutes.";
+
+/** Visitor-facing copy for a signed-out visitor who tried to generate. */
+export const SIGNIN_REQUIRED_MESSAGE =
+  "Sign in or create a free account to generate copy — 1 free generation per account.";
+
+export type FreeCreditClaim = {
+  /** The claim row's own id — every settle is conditional on exactly this row. */
+  id: string;
+  userId: string;
+  /** When the claim was taken (informational; the id is what settles match on). */
+  claimedAt: string;
+};
+
+export type FreeCreditState =
+  | {
+      credit: "available";
+      /** Set when an orphaned stale claim can be reclaimed (its row id). */
+      staleClaimId?: string;
+      staleClaimedAt?: string;
+    }
+  | { credit: "spent"; message: string }
+  | { credit: "busy"; message: string };
+
+function claimAgeMs(value: unknown, now: number): number {
+  return now - timestampMs(value, now);
+}
+
+/**
+ * Read-only look at the account's credit: spent, busy (a generation is in
+ * flight, or a fresh claim exists), or available (no claim, or only an
+ * orphaned stale one). A successful generation row is definitive — the
+ * `generations` table only ever holds successes, so any row means the credit
+ * was spent. This is what makes accounts created before this change show as
+ * used up with no backfill: their existing success rows are the record.
+ */
+export async function inspectFreeCredit(
+  db: Sql,
+  userId: string,
+  now: number = Date.now(),
+): Promise<FreeCreditState> {
+  const countRows = await db<Row>`
+    select count(*)::int as used from generations
+    where user_id = ${userId}
+  `;
+  if (Number(countRows[0]?.used ?? 0) >= FREE_GENERATION_CAP) {
+    return { credit: "spent", message: FREE_CREDIT_SPENT_MESSAGE };
+  }
+
+  const claimRows = await db<Row>`
+    select id, state, claimed_at from free_generation_claims
+    where user_id = ${userId}
+  `;
+  const claim = claimRows[0];
+  if (!claim) return { credit: "available" };
+  if (claim.state === "spent") {
+    return { credit: "spent", message: FREE_CREDIT_SPENT_MESSAGE };
+  }
+  if (claimAgeMs(claim.claimed_at, now) > STALE_CLAIM_MS) {
+    return {
+      credit: "available",
+      staleClaimId: String(claim.id),
+      staleClaimedAt: toClaimedAt(claim.claimed_at),
+    };
+  }
+  return { credit: "busy", message: FREE_CREDIT_BUSY_MESSAGE };
+}
+
+/** A timestamp column as milliseconds, whatever shape the driver returned. */
+function timestampMs(value: unknown, fallback: number): number {
+  if (value instanceof Date) return value.getTime();
+  const parsed = Date.parse(String(value));
+  return Number.isNaN(parsed) ? fallback : parsed;
+}
+
+/** A timestamp column as the ISO string the claim record carries. */
+function toClaimedAt(value: unknown): string {
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+}
+
+/**
+ * Take the account's one credit atomically, or say why it cannot be taken.
+ * The single conditional insert is the whole concurrency story: the database
+ * refuses the second claim, always.
+ */
+export async function claimFreeGeneration(
+  db: Sql,
+  userId: string,
+  now: number = Date.now(),
+): Promise<{ claimed: true; claim: FreeCreditClaim } | { claimed: false; reason: "spent" | "busy"; message: string }> {
+  // A success row is the definitive spend record (the `generations` table only
+  // holds successes), so an account with one — including every account created
+  // before this rule, with no backfill — is used up before any claim attempt.
+  // The read is only a pre-filter: the conditional insert below remains the
+  // serialization point for two concurrent fresh requests.
+  const priorRows = await db<Row>`
+    select count(*)::int as used from generations
+    where user_id = ${userId}
+  `;
+  if (Number(priorRows[0]?.used ?? 0) >= FREE_GENERATION_CAP) {
+    return { claimed: false, reason: "spent", message: FREE_CREDIT_SPENT_MESSAGE };
+  }
+
+  const claim = await insertClaim(db, userId);
+  if (claim) return { claimed: true, claim };
+
+  // The insert was refused: spent, in-flight, or a stale orphan to reclaim.
+  const state = await inspectFreeCredit(db, userId, now);
+  if (state.credit === "spent") {
+    return { claimed: false, reason: "spent", message: state.message };
+  }
+  if (state.credit === "busy") {
+    return { claimed: false, reason: "busy", message: state.message };
+  }
+  if (state.staleClaimId === undefined) {
+    // Available with no stale row is a race that lost twice; treat as busy.
+    return { claimed: false, reason: "busy", message: FREE_CREDIT_BUSY_MESSAGE };
+  }
+
+  // Reclaim the orphan by its row id — a claim another request re-took
+  // meanwhile has a different id and is never deleted.
+  await db<Row>`
+    delete from free_generation_claims
+    where id = ${state.staleClaimId}
+  `;
+  const retried = await insertClaim(db, userId);
+  if (retried) return { claimed: true, claim: retried };
+  return { claimed: false, reason: "busy", message: FREE_CREDIT_BUSY_MESSAGE };
+}
+
+/** One conditional insert — wins exactly once per account, ever. */
+async function insertClaim(db: Sql, userId: string): Promise<FreeCreditClaim | null> {
+  const rows = await db<Row>`
+    insert into free_generation_claims (user_id)
+    values (${userId})
+    on conflict (user_id) do nothing
+    returning id, user_id, claimed_at
+  `;
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    claimedAt: toClaimedAt(row.claimed_at),
+  };
+}
+
+/**
+ * Close out a claim this request holds. Success marks it spent (the copy was
+ * delivered, whether or not the history save also succeeded); failure deletes
+ * it so the credit is still there. Both are conditional on the claim row's own
+ * id, so a late settle can never touch a claim the stale-reclaim handed to a
+ * newer request — and unlike a timestamp comparison, an id matches exactly
+ * however the driver renders timestamps.
+ */
+export async function settleFreeGeneration(
+  db: Sql,
+  claim: FreeCreditClaim,
+  outcome: "success" | "failure",
+): Promise<void> {
+  try {
+    if (outcome === "success") {
+      await db<Row>`
+        update free_generation_claims
+        set state = 'spent', spent_at = ${new Date().toISOString()}
+        where id = ${claim.id}
+      `;
+    } else {
+      await db<Row>`
+        delete from free_generation_claims
+        where id = ${claim.id}
+      `;
+    }
+  } catch (error) {
+    // Never turn a settle problem into a visitor-facing error: on failure the
+    // claim surfaces as busy until the stale window reclaims it; on success
+    // the saved generation row already records the spend.
+    console.error("[copyshelf] could not settle the free-generation claim", error);
+  }
+}
