@@ -188,6 +188,7 @@ export class FakeDb {
         expires_at: String(expiresAt),
         used_at: null,
         checkout_session_id: null,
+        stripe_subscription_id: null,
         status: "issued",
       };
       this.purchaseReferences.push(row);
@@ -205,6 +206,54 @@ export class FakeDb {
           used_at: row.used_at,
           expires_at: row.expires_at,
         }));
+    }
+
+    if (text.startsWith("update purchase_references set stripe_subscription_id = ?")) {
+      // The checkout-time bind (finding 3(a)): the reference records which
+      // subscription the paid session created (values: sub, sessionId, refId).
+      // Conditional on `issued`, like every other reference transition.
+      const [subscriptionId, checkoutSessionId, referenceId] = values;
+      const reference = this.purchaseReferences.find(
+        (row) => row.id === referenceId && row.status === "issued",
+      );
+      if (!reference) return [];
+      reference.stripe_subscription_id = String(subscriptionId);
+      reference.checkout_session_id = String(checkoutSessionId);
+      return [{ id: reference.id }];
+    }
+
+    if (
+      text.startsWith(
+        "select id, account_id from purchase_references where stripe_subscription_id = ?",
+      )
+    ) {
+      // The invoice's binding tier (finding 3(a)): the still-spendable
+      // reference the checkout bound to this subscription, newest bind first.
+      // Expiry is not re-checked here — the bind happened while the reference
+      // was live and the invoice is Stripe's proof the money moved.
+      const subscriptionId = String(values[0]);
+      const matches = this.purchaseReferences
+        .filter(
+          (row) => row.stripe_subscription_id === subscriptionId && row.status === "issued",
+        )
+        .sort((a, b) => String(b.issued_at).localeCompare(String(a.issued_at)));
+      return matches.slice(0, 1).map((row) => ({ id: row.id, account_id: row.account_id }));
+    }
+
+    if (text.startsWith("update purchase_references set status = 'paid', used_at = ? where id = ?")) {
+      // The invoice-side claim of a bound reference (finding 3(a)): the same
+      // conditional issued→paid gate as the checkout claim below, but the bind
+      // already recorded checkout_session_id, so this statement leaves it —
+      // an invoice event carries no session id. Must stay ahead of the generic
+      // claim matcher, whose statement also writes checkout_session_id.
+      const [usedAt, referenceId] = values;
+      const reference = this.purchaseReferences.find(
+        (row) => row.id === referenceId && row.status === "issued",
+      );
+      if (!reference) return [];
+      reference.status = "paid";
+      reference.used_at = String(usedAt);
+      return [{ account_id: reference.account_id }];
     }
 
     if (text.startsWith("update purchase_references set status = 'paid'")) {
