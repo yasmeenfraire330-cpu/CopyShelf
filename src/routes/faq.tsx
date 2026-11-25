@@ -271,8 +271,8 @@ function FaqPage() {
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-emerald-900/90 dark:text-emerald-100/90">
               Write to{" "}
-              <a href="mailto:copyshelf-efd740c8@ctomail.io" className="font-semibold underline underline-offset-2">
-                copyshelf-efd740c8@ctomail.io
+              <a href="mailto:support@getcopyshelf.com" className="font-semibold underline underline-offset-2">
+                support@getcopyshelf.com
               </a>{" "}
               and we’ll answer by email.
             </p>

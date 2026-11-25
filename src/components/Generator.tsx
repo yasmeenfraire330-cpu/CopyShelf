@@ -189,7 +189,8 @@ function UpgradePanel({
         </>
       )}
       <p className="mt-3 text-xs leading-relaxed text-emerald-900/80 dark:text-emerald-100/80">
-        Pay with the same email you signed up with so Pro attaches to this account.
+        Checkout opens for your signed-in account — that's how Pro attaches to it. If you're signed
+        out, we'll take you to sign in first.
       </p>
     </div>
   );

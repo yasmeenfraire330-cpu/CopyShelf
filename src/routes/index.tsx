@@ -264,14 +264,11 @@ function Home() {
             ) : (
               <p className="text-sm leading-relaxed font-medium">
                 You're in — welcome to CopyShelf Pro.{" "}
-                <a href="/signup" className="font-bold underline underline-offset-2">
-                  Create an account
-                </a>{" "}
-                or{" "}
                 <a href="/signin" className="font-bold underline underline-offset-2">
-                  sign in
+                  Sign in
                 </a>{" "}
-                with the email you paid with, and your saved history and higher allowance switch on.
+                with the account you used at checkout — Pro is tied to the account you sign in
+                with, and your saved history and higher allowance switch on there.
               </p>
             )}
             <button
@@ -687,12 +684,17 @@ function Home() {
                         Prefer yearly? $120/year — 2 months free
                       </a>
                     ) : null)}
-                  <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                    Checkout happens on Stripe's own hosted page; you're sent back here after
-                    paying. One tip: <a href="/signup" className="underline decoration-dotted underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-300">sign up</a> with
-                    the same email you pay with — that's how your purchase links to your account
-                    and unlocks saved history.
-                  </p>
+                  {!CHECKOUT_PAUSED && (
+                    <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                      Checkout happens on Stripe's own hosted page; you're sent back here after
+                      paying. One tip:{" "}
+                      <a href="/signin" className="underline decoration-dotted underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-300">
+                        sign in
+                      </a>{" "}
+                      first — checkout is opened for your account, and that's how your purchase
+                      attaches to it and unlocks saved history.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
