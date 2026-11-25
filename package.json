@@ -7,6 +7,8 @@
     "dev": "vite dev",
     "build": "vite build",
     "start": "bun run serve.ts",
+    "preview": "bun run serve-preview.ts",
+    "preview:setup": "bun run scripts/preview-setup.ts",
     "publish": "bash ./publish.sh",
     "go-live": "bash ./go-live.sh",
     "format": "prettier --write .",
