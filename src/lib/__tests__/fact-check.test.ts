@@ -179,9 +179,12 @@ describe("thin notes × four tones — grounded copy ships, invented claims neve
 describe("one fixture per claim family — rejection and retry", () => {
   const cases: { family: ClaimFamily; lead: string; term: string }[] = [
     {
+      // The 2026-11-25 narrowing removed the bare descriptive adjectives
+      // ("substantial", "feel", "balance"), so the physical fixture is an
+      // invented figure now — the capacity the notes never state.
       family: "physical",
-      lead: "Its substantial weight and balanced feel make it a pleasure to hold, thick where it matters.",
-      term: "substantial",
+      lead: "It holds 500 ml for the biggest pour, more than the standard mug.",
+      term: "ml",
     },
     {
       family: "performance",
@@ -301,29 +304,21 @@ describe("morphology — a stated fact permits its simple variants, nothing more
     expect(dishwasher?.grounded).toBe(true);
   });
 
-  test("stated 'absorbs' permits copy 'absorbent'; stated 'sturdy' permits 'sturdiness'", () => {
+  test("stated 'absorbs' permits copy 'absorbent'", () => {
     const groundingOf = (copyText: string, notes: string): boolean[] =>
       scanClaims(
         { ...cleanCopy, bullets: [copyText] },
         { notes, productName: PRODUCT_NAME },
       )
-        .filter((hit) => hit.term === "absorbent" || hit.term === "sturdy")
+        .filter((hit) => hit.term === "absorbent")
         .map((hit) => hit.grounded);
 
     // Stated in one form, permitted in a derived form.
-    expect(
-      groundingOf(
-        "Absorbent stoneware with sturdiness to spare",
-        "absorbs heat, sturdy base",
-      ),
-    ).toEqual([true, true]);
+    expect(groundingOf("Absorbent stoneware", "absorbs heat")).toEqual([true]);
     // The same words with notes that never state them stay rejected.
-    expect(
-      groundingOf(
-        "Absorbent stoneware with sturdiness to spare",
-        "a plain mug",
-      ),
-    ).toEqual([false, false]);
+    expect(groundingOf("Absorbent stoneware", "a plain mug")).toEqual([false]);
+    // ("sturdy"/'sturdiness' left the claim set with the 2026-11-25 narrowing:
+    // bare descriptive adjectives are prose, not claims.)
   });
 
   test("the product noun and category are always allowed (merchant input)", () => {
@@ -337,14 +332,19 @@ describe("morphology — a stated fact permits its simple variants, nothing more
   });
 });
 
-describe("double offence — safe failure, no invented copy, no charge", () => {
-  test("two offending attempts end in the notes-too-thin failure with nothing saved", async () => {
+describe("repeated offence — safe failure, no invented copy, no charge", () => {
+  test("every attempt offending — retry and last resort alike — ends in the notes-too-thin failure with nothing saved", async () => {
     const run = runWith([
       replyJson({
         lead: "Its substantial weight and balanced feel make it a pleasure to hold.",
       }),
       replyJson({
         lead: "It is an eco-friendly, sustainable choice, completely recyclable.",
+      }),
+      // The plain-restatement last resort (2026-11-25) also offends, so the
+      // safe failure is the outcome — nothing invented ever ships.
+      replyJson({
+        lead: "It keeps your drinks hot for hours and never chips.",
       }),
     ]);
     const outcome = await run.promise;
@@ -359,13 +359,14 @@ describe("double offence — safe failure, no invented copy, no charge", () => {
       "Your notes don't include enough verified product facts",
     );
     expect(outcome.message).toContain("Nothing was generated");
-    expect(run.calls).toHaveLength(2); // one initial call plus one retry, no more
+    expect(run.calls).toHaveLength(3); // initial, retry, and the last resort
+    expect(run.calls[2]).toContain("final attempt");
     expect(run.saved).toHaveLength(0); // the daily counter counts saved generations only
   });
 });
 
 describe("format regression — the JSON/length gate is unchanged", () => {
-  test("malformed replies still reject, retry, and end in the format failure", async () => {
+  test("malformed replies still reject, retry, exhaust the last resort, and end in the format failure", async () => {
     const run = runWith([
       { content: "this is not json at all" },
       {
@@ -373,6 +374,15 @@ describe("format regression — the JSON/length gate is unchanged", () => {
           title: CLEAN_TITLE,
           bullets: CLEAN_BULLETS,
           description: "Far too short to ship.",
+          metaDescription: CLEAN_META,
+        }),
+      },
+      // The plain-restatement last resort also comes back out of spec.
+      {
+        content: JSON.stringify({
+          title: CLEAN_TITLE,
+          bullets: CLEAN_BULLETS,
+          description: "Still far too short to ship.",
           metaDescription: CLEAN_META,
         }),
       },
@@ -384,8 +394,9 @@ describe("format regression — the JSON/length gate is unchanged", () => {
     expect(outcome.reason).toBe("format");
     expect(outcome.message).toContain("didn't match the required format");
     expect(outcome.message).toContain("description was");
-    expect(run.calls).toHaveLength(2);
+    expect(run.calls).toHaveLength(3);
     expect(run.calls[1]).toContain("could not be used");
+    expect(run.calls[2]).toContain("final attempt");
     expect(run.saved).toHaveLength(0);
   });
 
@@ -424,9 +435,11 @@ describe("spec labels are not claims — honest measurements, capacities, materi
     ]) {
       expect(singleWords.has(label)).toBe(false);
     }
-    // The audit's real vocabulary is untouched.
-    for (const word of ["weight", "feel", "substantial", "sturdy", "balance"]) {
-      expect(singleWords.has(word)).toBe(true);
+    // The audit's real vocabulary is untouched — the descriptive adjectives
+    // left with the 2026-11-25 narrowing.
+    expect(singleWords.has("weight")).toBe(true);
+    for (const word of ["feel", "substantial", "sturdy", "balance"]) {
+      expect(singleWords.has(word)).toBe(false);
     }
   });
 
@@ -560,7 +573,7 @@ describe("spec labels are not claims — honest measurements, capacities, materi
     ).toEqual([]);
   });
 
-  test("the audit's invented claims are still caught with the labels gone", () => {
+  test("the audit's invented figure is still caught with the labels gone", () => {
     const hits = findUnsupportedClaims(
       {
         ...cleanCopy,
@@ -572,8 +585,11 @@ describe("spec labels are not claims — honest measurements, capacities, materi
       { notes: THIN_NOTES, productName: PRODUCT_NAME },
     );
     const terms = hits.map((hit) => hit.term);
-    for (const term of ["substantial", "weight", "balance", "feel", "sturdy"]) {
-      expect(terms).toContain(term);
+    // The 2026-11-25 narrowing: the prose words are no longer claims — but
+    // the invented figure ("weight" from notes that state no weight) still is.
+    expect(terms).toContain("weight");
+    for (const term of ["substantial", "balance", "feel", "sturdy"]) {
+      expect(terms).not.toContain(term);
     }
   });
 });
@@ -1460,21 +1476,21 @@ describe("round-4 defects — dimension chains, bare counts, colour lexicon, kit
     expect(failures).toEqual([]);
   });
 
-  test("Q01/Q05 — a bare count the notes never state is rejected in every tone and field", () => {
+  test("Q01/Q05 — bare counts left the claim set with the 2026-11-25 narrowing", () => {
+    // The synthetic "count" hit fired on ordinary listing prose and was part
+    // of every refusal in the regression (reviews/
+    // factcheck-regression-2026-11-25.md), so counts are prose now: a count
+    // the notes never state no longer rejects on its own (known limitation,
+    // accepted with the narrowing).
     const failures: string[] = [];
     failures.push(
-      ...gridFailures("set of 4 stoneware mugs", "set of 6", "reject", "count"),
+      ...gridFailures("set of 4 stoneware mugs", "set of 6", "accept"),
     );
     failures.push(
-      ...gridFailures("set of 4 stoneware mugs", "set of 8", "reject", "count"),
+      ...gridFailures("set of 4 stoneware mugs", "set of 8", "accept"),
     );
     failures.push(
-      ...gridFailures(
-        "set of 4 stoneware mugs",
-        "an eight-piece set",
-        "reject",
-        "count",
-      ),
+      ...gridFailures("set of 4 stoneware mugs", "an eight-piece set", "accept"),
     );
     expect(failures).toEqual([]);
   });
@@ -1532,19 +1548,10 @@ describe("round-4 defects — dimension chains, bare counts, colour lexicon, kit
 
   test("F03 — an invented volume in an out-of-vocabulary unit is rejected in every tone and field", () => {
     const failures: string[] = [];
-    // "cups" was no unit and no term, so "two and a half cups" was never
-    // examined and shipped from notes that say only "350 ml".
-    failures.push(
-      ...gridFailures(
-        "350 ml stoneware mug",
-        "holds two and a half cups",
-        "reject",
-        "cup",
-      ),
-    );
-    failures.push(
-      ...gridFailures("2 cups stoneware mug", "holds 16 cups", "reject", "cup"),
-    );
+    // The 2026-11-25 narrowing took "cup" out of the claim set (it fired on
+    // prose — "your morning cup" — and tripped every mug listing), so an
+    // invented cup amount is a known limitation now, like "rattan" from
+    // notes "bamboo". The other unit words still cover their own values.
     failures.push(
       ...gridFailures(
         "1 quart stoneware mug",
@@ -1767,11 +1774,13 @@ describe("round-4 defects — dimension chains, bare counts, colour lexicon, kit
     ).toEqual([]);
   });
 
-  test("the retry loop carries the round-4 gate: a wrong count is retried, the honest twin ships, two offences end safely", async () => {
-    // Replies grounded in the notes EXCEPT for the count, so the count is the
-    // only thing under test. (The scan itself is tone-independent by
-    // construction — tone shapes the prompt, never the validation — so the
-    // four-tone coverage lives in the grids above.)
+  test("the retry loop carries the gate: an invented figure is retried, the honest twin ships, repeated offences end safely", async () => {
+    // Replies grounded in the notes EXCEPT for one invented figure, so that
+    // figure is the only thing under test. (Counts left the claim set with
+    // the 2026-11-25 narrowing — prose now — so the offence here is an
+    // invented capacity, still caught by its unit word. The scan itself is
+    // tone-independent by construction — tone shapes the prompt, never the
+    // validation — so the four-tone coverage lives in the grids above.)
     const notes = "set of 4 stoneware mugs";
     const offending = replyJson({
       title: "Set of 6 Stoneware Mugs",
@@ -1782,7 +1791,7 @@ describe("round-4 defects — dimension chains, bare counts, colour lexicon, kit
         "Sold individually",
         "For coffee or tea",
       ],
-      lead: "A set of 6 stoneware mugs for everyday use.",
+      lead: "A set of 6 stoneware mugs for everyday use, each holding 500 ml.",
       meta: "Set of 6 stoneware mugs, sold individually.",
     });
     const honest = replyJson({
@@ -1805,12 +1814,15 @@ describe("round-4 defects — dimension chains, bare counts, colour lexicon, kit
       expect(retried.copy.bullets[0]).toContain("Set of 4");
     }
 
-    const run = runWith([offending, replyJson()], notes);
+    // Repeated offences now exhaust the retry AND the plain-restatement last
+    // resort (2026-11-25): three calls, then the safe facts failure.
+    const run = runWith([offending, replyJson(), replyJson()], notes);
     const outcome = await run.promise;
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.reason).toBe("facts");
-    expect(run.calls).toHaveLength(2);
+    expect(run.calls).toHaveLength(3);
+    expect(run.calls[2]).toContain("final attempt");
     expect(run.saved).toHaveLength(0);
   });
 });
@@ -2482,7 +2494,8 @@ describe("round-9 defects — the ungrounded-adjective allowlist (2026-11-18)", 
    * for hours" and "Non slip" shipped while "keeps drinks hot" and
    * "insulated" rejected. They are claim words now, grounded like every other
    * term; the colour sense of "cool" and "warm" keeps working through word
-   * grounding.
+   * grounding. ("comfortable"/"comfort" left the claim set again with the
+   * 2026-11-25 narrowing — see the regression describe below.)
    */
   function leadCopy(lead: string): CopyBlocks {
     let description = lead;
@@ -2521,9 +2534,9 @@ describe("round-9 defects — the ungrounded-adjective allowlist (2026-11-18)", 
     expect(violations("Non slip", BOARD)).toEqual(["slip"]);
     expect(violations("Anti slip base", BOARD)).toEqual(["slip"]);
     expect(violations("Lightweight", BOARD)).toEqual(["lightweight"]);
-    expect(violations("Comfortable", BOARD)).toEqual(["comfortable"]);
-    expect(violations("All-day comfort", BOARD)).toEqual(["comfort"]);
     expect(violations("Easy to clean", BOARD)).toEqual(["easy clean"]);
+    // ("Comfortable"/"All-day comfort" left the claim set with the
+    // 2026-11-25 narrowing — bare descriptive prose, part of the regression.)
   });
 
   test("the colour sense of cool and warm is not a claim", () => {
@@ -2553,11 +2566,218 @@ describe("round-9 defects — the ungrounded-adjective allowlist (2026-11-18)", 
       violations("Easy to clean", "easy to clean, dishwasher safe"),
     ).toEqual([]);
     // A stated claim grounds its sibling form (the round-6 weigh/weight rule):
-    // notes "keeps drinks warm" ground copy "holds warmth", notes
-    // "comfortable grip" ground copy "all-day comfort".
+    // notes "keeps drinks warm" ground copy "holds warmth".
     expect(
       violations("Holds warmth for hours", "keeps drinks warm"),
     ).toEqual([]);
-    expect(violations("All-day comfort", "comfortable grip")).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fact-check regression (2026-11-25, reviews/factcheck-regression-
+// 2026-11-25.md): the gate as tuned refused three realistic product listings
+// outright — ordinary descriptive prose ("solid", "sturdy", "feel",
+// "comfortable", "balance", "cup", a bare count) is not claims vocabulary.
+// The narrowing removed those words; the last resort in runGenerationAttempts
+// makes one final plain-restatement call before the safe failure. Each test
+// below runs one of the three regression inputs verbatim.
+// ---------------------------------------------------------------------------
+
+describe("fact-check regression 2026-11-25 — the three preview inputs produce copy again", () => {
+  const REGRESSION_INPUTS: ReadonlyArray<{
+    name: string;
+    productName: string;
+    notes: string;
+    reply: { title: string; bullets: string[]; lead: string; meta: string };
+  }> = [
+    {
+      name: "hand-thrown ceramic mug",
+      productName: "Hand-Thrown Ceramic Mug",
+      notes: "stoneware, speckled glaze, 12 oz, dishwasher safe, small batches",
+      reply: {
+        title: "Hand-Thrown Ceramic Mug, 12 oz, Dishwasher Safe",
+        bullets: [
+          "Sturdy, durable stoneware with a balanced feel",
+          "Holds a full 12 oz — your everyday cup",
+          "Speckled glaze, no two alike",
+          "Dishwasher safe",
+          "Made in small batches",
+        ],
+        lead: "A hand-thrown stoneware mug with a speckled glaze — sturdy, durable, with a balanced feel; an easy everyday cup made in small batches and safe in the dishwasher, holding 12 oz.",
+        meta: "Hand-thrown stoneware mug, 12 oz, dishwasher safe, small batches.",
+      },
+    },
+    {
+      name: "speckled stoneware mug",
+      productName: "Speckled Stoneware Mug",
+      notes:
+        "hand-thrown, 12 oz, speckled cream glaze over tan clay, dishwasher safe, small batches, handle, sold individually",
+      reply: {
+        title: "Speckled Stoneware Mug, 12 oz",
+        bullets: [
+          "Hand-thrown, with a solid, comfortable feel",
+          "Cream glaze over tan clay, no two alike",
+          "An easy balance in the hand, with a proper handle",
+          "Dishwasher safe, sold individually",
+          "Made in small batches",
+        ],
+        lead: "A speckled stoneware mug in a cream glaze over tan clay — solid and comfortable, with a balanced feel; the 12 oz shape has a handle, is dishwasher safe and comes sold individually from small batches.",
+        meta: "Speckled stoneware mug, 12 oz, dishwasher safe, sold individually.",
+      },
+    },
+    {
+      name: "walnut cutting board",
+      productName: "Walnut Cutting Board",
+      notes:
+        "solid walnut, 45 × 30 cm, 2 cm thick, mineral oil + beeswax, juice groove, reversible, hand wash only, made in Boise",
+      reply: {
+        title: "Walnut Cutting Board, 45 x 30 cm",
+        bullets: [
+          "Solid walnut with a substantial feel",
+          "45 × 30 cm and 2 cm thick",
+          "Finished with mineral oil and beeswax",
+          "Juice groove, reversible",
+          "Hand wash only, made in Boise",
+        ],
+        lead: "A solid walnut cutting board, 45 × 30 cm and 2 cm thick, finished with mineral oil and beeswax — a substantial feel, with a juice groove; reversible, hand wash only, made in Boise.",
+        meta: "Walnut cutting board, 45 x 30 cm, juice groove, hand wash only.",
+      },
+    },
+  ];
+
+  /** The regression input's own reply, as CopyBlocks, without the filler. */
+  const proseBlocks = (
+    input: (typeof REGRESSION_INPUTS)[number],
+  ): CopyBlocks => ({
+    title: input.reply.title,
+    bullets: [...input.reply.bullets],
+    description: input.reply.lead,
+    metaDescription: input.reply.meta,
+  });
+
+  /** Run replies against one regression input through the real attempt loop. */
+  const runInput = (
+    replies: ModelReply[],
+    input: (typeof REGRESSION_INPUTS)[number],
+  ) => {
+    const calls: string[] = [];
+    const saved: CopyBlocks[] = [];
+    const queue = [...replies];
+    const promise = runGenerationAttempts({
+      baseMessage: "BASE",
+      productName: input.productName,
+      rawNotes: input.notes,
+      call: async (userMessage) => {
+        calls.push(userMessage);
+        const next = queue.shift();
+        if (!next) throw new Error("fixture queue empty");
+        return next;
+      },
+      onSave: async (copy) => {
+        saved.push(copy);
+      },
+    });
+    return { promise, calls, saved };
+  };
+
+  for (const input of REGRESSION_INPUTS) {
+    test(`"${input.name}" — the prose that tripped the gate now scans clean and ships`, async () => {
+      const args = { notes: input.notes, productName: input.productName };
+      // Unit level: the ordinary listing prose is no longer "unsupported".
+      expect(findUnsupportedClaims(proseBlocks(input), args)).toEqual([]);
+
+      // Path level: the same reply ships on the first attempt.
+      const run = runInput([replyJson(input.reply)], input);
+      const outcome = await run.promise;
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) expect(outcome.attempts).toBe(1);
+      expect(run.calls).toHaveLength(1);
+      expect(run.saved).toHaveLength(1);
+      expect(run.saved[0]?.title).toBe(input.reply.title);
+    });
+  }
+
+  test("the last-resort plain restatement ships when kept terms still trip", async () => {
+    // "warm" and "weight" remain claim words after the narrowing; the walnut
+    // notes state neither. The first two attempts trip them, and the last
+    // resort — instructed to restate the notes with no adjective the notes
+    // do not contain — ships on the third call.
+    const input = REGRESSION_INPUTS[2]!;
+    const tripping = {
+      ...input.reply,
+      lead: "It keeps drinks warm for hours, and the weight feels right in the hand.",
+    };
+    const run = runInput(
+      [
+        replyJson(tripping),
+        replyJson(tripping),
+        replyJson(input.reply),
+      ],
+      input,
+    );
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.attempts).toBe(3);
+    expect(run.calls).toHaveLength(3);
+    expect(run.calls[2]).toContain("final attempt");
+    expect(run.calls[2]).toContain("no adjective");
+    expect(run.saved).toHaveLength(1);
+    expect(JSON.stringify(run.saved[0])).not.toContain("keeps drinks warm");
+  });
+
+  test("the safe failure arrives only after the last resort also fails", async () => {
+    const input = REGRESSION_INPUTS[2]!;
+    const tripping = {
+      ...input.reply,
+      lead: "It keeps drinks warm for hours.",
+    };
+    const run = runInput(
+      [
+        replyJson(tripping),
+        replyJson(tripping),
+        replyJson(tripping),
+      ],
+      input,
+    );
+    const outcome = await run.promise;
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.kind).toBe("rejected");
+    expect(outcome.reason).toBe("facts");
+    expect(run.calls).toHaveLength(3);
+    expect(run.saved).toHaveLength(0);
+  });
+
+  test("the negative gates still reject on the walnut-board input", () => {
+    const input = REGRESSION_INPUTS[2]!;
+    const args = { notes: input.notes, productName: input.productName };
+    const blocks = proseBlocks(input);
+    const terms = (overrides: Partial<CopyBlocks>) =>
+      findUnsupportedClaims({ ...blocks, ...overrides }, args).map(
+        (hit) => hit.term,
+      );
+    // Invented dimensions: 50 x 40 cm and 3 cm are not the notes' figures.
+    expect(
+      terms({
+        bullets: ["Measures 50 x 40 cm and 3 cm thick", ...blocks.bullets.slice(1)],
+      }),
+    ).toContain("cm");
+    // Invented certification: the notes carry no food-safety claim.
+    expect(
+      terms({
+        bullets: ["FDA-approved and food safe", ...blocks.bullets.slice(1)],
+      }),
+    ).toContain("fda");
+    // Negated notes: "not dishwasher safe" cannot ground an affirmative claim.
+    const negatedArgs = {
+      notes: `${input.notes}, not dishwasher safe`,
+      productName: input.productName,
+    };
+    expect(
+      findUnsupportedClaims(
+        { ...blocks, bullets: ["Dishwasher safe for easy cleanup", ...blocks.bullets.slice(1)] },
+        negatedArgs,
+      ).map((hit) => hit.term),
+    ).toContain("dishwasher");
   });
 });

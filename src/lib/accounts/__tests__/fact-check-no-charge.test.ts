@@ -117,20 +117,22 @@ function runWith(replies: ModelReply[]) {
 }
 
 describe("a fact-gate rejection costs the account nothing", () => {
-  test("two offending attempts insert no row and leave the daily count unchanged", async () => {
+  test("every offending attempt — retry and last resort alike — inserts no row and leaves the daily count unchanged", async () => {
     const usedBefore = await countGenerationsToday(fake.sql, userId);
     expect(usedBefore).toBe(3);
     const rowsBefore = fake.generations.length;
 
     const run = runWith([
-      // Both attempts invent claims the thin notes never state — the audit's
-      // exact harm — so the run must end in the facts rejection.
+      // Every attempt invents claims the thin notes never state — the audit's
+      // exact harm — so the run must end in the facts rejection after the
+      // retry AND the plain-restatement last resort (2026-11-25).
       reply(
         "Its substantial weight and balanced feel make it a pleasure to hold.",
       ),
       reply(
         "It is an eco-friendly, sustainable choice, completely recyclable.",
       ),
+      reply("It keeps your drinks hot for hours and never chips."),
     ]);
     const outcome = await run.promise;
 
@@ -139,7 +141,7 @@ describe("a fact-gate rejection costs the account nothing", () => {
       expect(outcome.kind).toBe("rejected");
       expect(outcome.reason).toBe("facts");
     }
-    expect(run.calls).toHaveLength(2); // one initial call plus one retry, no more
+    expect(run.calls).toHaveLength(3); // initial, retry, and the last resort
     // No saved row — and therefore an unchanged daily allowance.
     expect(fake.generations).toHaveLength(rowsBefore);
     expect(await countGenerationsToday(fake.sql, userId)).toBe(usedBefore);
