@@ -314,8 +314,18 @@ export class FakeDb {
       if (!this.users.some((user) => user.id === purchaseAccountId)) {
         throw new Error("insert or update on table purchases violates foreign key constraint");
       }
-      if (this.purchases.some((row) => row.stripe_event_id === String(stripeEventId))) {
-        // `on conflict (stripe_event_id) do nothing` — a replay never doubles.
+      const invoiceId = purchaseInvoiceId == null ? null : String(purchaseInvoiceId);
+      if (
+        this.purchases.some((row) => row.stripe_event_id === String(stripeEventId)) ||
+        (invoiceId !== null &&
+          this.purchases.some(
+            (row) => row.stripe_invoice_id != null && row.stripe_invoice_id === invoiceId,
+          ))
+      ) {
+        // `on conflict do nothing` on BOTH keys — a replayed event never doubles
+        // (stripe_event_id), and the sibling delivery Stripe sends for the SAME
+        // invoice (invoice.paid AND invoice.payment_succeeded) never doubles
+        // either (the partial stripe_invoice_id key). One payment, one row.
         return [];
       }
       const row: Row = {
@@ -325,7 +335,7 @@ export class FakeDb {
         stripe_customer_id: purchaseCustomerId == null ? null : String(purchaseCustomerId),
         stripe_subscription_id:
           purchaseSubscriptionId == null ? null : String(purchaseSubscriptionId),
-        stripe_invoice_id: purchaseInvoiceId == null ? null : String(purchaseInvoiceId),
+        stripe_invoice_id: invoiceId,
         product_id: purchaseProductId == null ? null : String(purchaseProductId),
         price_id: purchasePriceId == null ? null : String(purchasePriceId),
         amount_paid: amountPaid == null ? null : Number(amountPaid),

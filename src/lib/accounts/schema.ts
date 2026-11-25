@@ -173,6 +173,13 @@ const STATEMENTS: string[] = [
    )`,
   `create index if not exists purchases_account_idx on purchases (account_id)`,
   `create index if not exists purchases_subscription_idx on purchases (stripe_subscription_id)`,
+  // One Stripe payment can be delivered as BOTH invoice.paid and
+  // invoice.payment_succeeded — different event ids, the SAME invoice id — so
+  // the per-event key above cannot dedup them. This partial unique index caps
+  // one INVOICE at one purchases row: the sibling delivery conflicts here and
+  // the insert no-ops (see insertPurchase). Partial on purpose: the column is
+  // nullable and a purchase recorded without an invoice id stays unconstrained.
+  `create unique index if not exists purchases_stripe_invoice_id_key on purchases (stripe_invoice_id) where stripe_invoice_id is not null`,
   // Free-tier credit (see free-credit.ts, 2026-11-25): ONE successful
   // generation per free account, ever. The primary key on user_id is the
   // serialization point — `insert ... on conflict (user_id) do nothing
