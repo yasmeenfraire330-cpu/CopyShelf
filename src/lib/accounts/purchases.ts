@@ -25,7 +25,10 @@ import { toIso } from "~/lib/accounts/types";
  *     tampered token that matches nothing fails closed.
  *
  * The `purchases` table is the "what was bought" record: one row per accepted
- * payment, keyed by the Stripe event id (replay-safe), carrying the durable
+ * payment, keyed by the Stripe event id (replay-safe) AND by the Stripe invoice
+ * id — Stripe emits both invoice.paid and invoice.payment_succeeded for one
+ * payment, and those carry different event ids but the same invoice id, so the
+ * invoice key is what caps one payment at one row — carrying the durable
  * Stripe anchors and the allowlisted price/amount the payment named.
  */
 
@@ -281,9 +284,15 @@ export type PurchaseRecord = {
 };
 
 /**
- * Insert one accepted payment. `on conflict (stripe_event_id) do nothing`
- * makes a redelivery (or a racing duplicate delivery) a no-op rather than a
- * second row — the stripe_events log dedups first, this is the belt-and-braces.
+ * Insert one accepted payment. `on conflict do nothing` with NO named target
+ * makes any unique violation a no-op rather than a second row, on both keys:
+ *   - `stripe_event_id` — a redelivered (or racing duplicate) event;
+ *   - `stripe_invoice_id` (partial unique, where not null) — the sibling event
+ *     Stripe sends for the SAME payment (invoice.paid AND
+ *     invoice.payment_succeeded carry different event ids but the same invoice
+ *     id), so one invoice can never be recorded as two purchases while a
+ *     renewal invoice keeps its own row.
+ * The stripe_events log dedups first; this is the belt-and-braces.
  */
 export async function insertPurchase(db: Sql, purchase: PurchaseRecord): Promise<void> {
   const createdAt = toIso(
@@ -300,7 +309,7 @@ export async function insertPurchase(db: Sql, purchase: PurchaseRecord): Promise
       ${purchase.productId || null}, ${purchase.priceId || null},
       ${purchase.amountPaid}, ${purchase.currency}, ${purchase.kind}, ${createdAt}
     )
-    on conflict (stripe_event_id) do nothing
+    on conflict do nothing
     returning id
   `;
 }

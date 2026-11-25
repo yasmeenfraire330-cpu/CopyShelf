@@ -1055,7 +1055,10 @@ async function applyInvoiceGrant(
   // first payment. Stripe sends both invoice.paid and invoice.payment_succeeded
   // for the same first payment, so a sibling delivery finds nothing left to
   // claim and re-grants the same account as a plain renewal — the boolean is
-  // idempotent and each event keeps its own purchases row, as before.
+  // idempotent, and the sibling's purchases insert no-ops on the
+  // stripe_invoice_id key (the partial unique index in schema.ts): one
+  // payment, one purchases row, while each DIFFERENT invoice still gets
+  // its own row.
   let kind: "first_payment" | "renewal" = "renewal";
   if (boundReferenceId) {
     const claimed = await claimBoundReference(db, boundReferenceId);
