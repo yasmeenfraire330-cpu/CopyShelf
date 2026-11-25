@@ -13,8 +13,9 @@
 // the guard passes, `DATABASE_URL` is set from `PREVIEW_DATABASE_URL` before
 // any server code loads; db.ts reads it lazily per query.
 //
-// Serves dist/client + dist/server on the same pinned 0.0.0.0:3000 as serve.ts
-// (last start wins, per the takeover logic there). Run `bun run build` first.
+// Serves dist/client + dist/server on its own port (default 0.0.0.0:3100,
+// PREVIEW_PORT overrides) — never the pinned 0.0.0.0:3000 the published site
+// binds. Run `bun run build` first.
 import { evaluatePreviewDatabase } from "./src/lib/preview/guard";
 
 const decision = evaluatePreviewDatabase({
@@ -31,5 +32,15 @@ if (decision.warning) console.warn(`[copyshelf-preview] ${decision.warning}`);
 
 process.env.DATABASE_URL = decision.databaseUrl;
 
+// The preview binds its OWN port, never the pinned 3000 serve.ts uses for the
+// published site — a preview server must never take over (or wait on) the
+// published site's listener. PREVIEW_PORT overrides the 3100 default for a run;
+// an invalid value refuses to start rather than silently falling back.
+const previewPort = Number(process.env.PREVIEW_PORT ?? 3100);
+if (!Number.isInteger(previewPort) || previewPort < 1 || previewPort > 65535) {
+  console.error(`[copyshelf-preview] refusing to start: PREVIEW_PORT is not a valid port number.`);
+  process.exit(1);
+}
+
 const { startServer } = await import("./serve.ts");
-await startServer();
+await startServer({ port: previewPort });
