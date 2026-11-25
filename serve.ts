@@ -127,10 +127,16 @@ const bindRetryingRace = async (): Promise<void> => {
   await takeOverPort();
 };
 
-// Bind only when serve.ts IS the entry point (`bun run start` / publish). The
-// BUG-1 regression tests import the dispatch above, and a top-level bind would
-// let a test run take over port 3000 from the real server.
-if (import.meta.main) {
+// Start the server. Exported so the preview entrypoint (serve-preview.ts) can
+// run the exact same serving code after its startup guard passes; serve.ts
+// itself still binds only when it IS the entry point (`bun run start` /
+// publish) — the BUG-1 regression tests import the dispatch above, and a
+// top-level bind would let a test run take over port 3000 from the real server.
+export const startServer = async (): Promise<void> => {
   await bindRetryingRace();
   console.log(`team-site serving on http://${HOST}:${String(PORT)}`);
+};
+
+if (import.meta.main) {
+  await startServer();
 }
