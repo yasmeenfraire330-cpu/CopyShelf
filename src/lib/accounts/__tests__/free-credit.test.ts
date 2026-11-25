@@ -9,6 +9,7 @@ import {
   claimFreeGeneration,
   inspectFreeCredit,
   settleFreeGeneration,
+  spendClaimIfHeld,
   type FreeCreditClaim,
 } from "../free-credit";
 import { resolveGenerationAllowance, usageForSession } from "../quota";
@@ -311,5 +312,52 @@ describe("the gate's edges", () => {
     const user = await freshFreeAccount();
     fake.failOn = /free_generation_claims/;
     await expect(claimFreeGeneration(fake.sql, user.id)).rejects.toThrow();
+  });
+});
+
+describe("the late-settlement race — a success arriving after its claim was reclaimed", () => {
+  test("the held claim spends and reports it held", async () => {
+    const user = await freshFreeAccount();
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    if (!claim.claimed) throw new Error("fresh account must claim");
+    expect(await spendClaimIfHeld(fake.sql, claim.claim)).toBe(true);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
+    // Already spent: a second spend of the same claim reports not held.
+    expect(await spendClaimIfHeld(fake.sql, claim.claim)).toBe(false);
+  });
+
+  test("the late success spends nothing and saves nothing — one generation stands", async () => {
+    const user = await freshFreeAccount();
+
+    // Request A claims the credit, then its model call keeps running while
+    // the claim ages past the stale window.
+    const a = await claimFreeGeneration(fake.sql, user.id);
+    if (!a.claimed) throw new Error("request A must claim");
+    const orphanRow = fake.freeGenerationClaims.find((row) => row.id === a.claim.id);
+    if (!orphanRow) throw new Error("claim row missing");
+    orphanRow.claimed_at = new Date(Date.now() - (STALE_CLAIM_MS + 60_000)).toISOString();
+
+    // Request B reclaims the orphan and completes the account's one
+    // generation: one saved row, B's claim spent.
+    const b = await claimFreeGeneration(fake.sql, user.id);
+    if (!b.claimed) throw new Error("request B must reclaim the stale claim");
+    expect(b.claim.id).not.toBe(a.claim.id);
+    await recordSuccess(user, b.claim);
+    expect(fake.generations).toHaveLength(1);
+
+    // Request A's model call finally SUCCEEDS. The generator spends the
+    // credit only if the claim is still held — it is not, so nothing more is
+    // saved and the account shows exactly the one generation B completed.
+    expect(await spendClaimIfHeld(fake.sql, a.claim)).toBe(false);
+    expect(fake.generations).toHaveLength(1);
+    expect(fake.generations[0]?.user_id).toBe(user.id);
+
+    // The account is used up — by B's success, not by A's late arrival.
+    const spent = await inspectFreeCredit(fake.sql, user.id);
+    expect(spent.credit).toBe("spent");
+    const again = await claimFreeGeneration(fake.sql, user.id);
+    expect(again.claimed).toBe(false);
+    if (!again.claimed) expect(again.reason).toBe("spent");
+    expect(fake.generations).toHaveLength(1);
   });
 });

@@ -780,13 +780,19 @@ export class FakeDb {
 
     if (text.startsWith("update free_generation_claims set state = 'spent'")) {
       const [spentAt, claimId] = values;
+      // The late-settlement guard (spendClaimIfHeld) spends conditionally on
+      // `state = 'claimed'` and returns the row it spent; a claim that was
+      // reclaimed meanwhile is gone or already spent, so it reports no rows.
+      const conditional = text.includes("and state = 'claimed'");
+      const updated: Row[] = [];
       for (const row of this.freeGenerationClaims) {
-        if (row.id === String(claimId)) {
+        if (row.id === String(claimId) && (!conditional || row.state === "claimed")) {
           row.state = "spent";
           row.spent_at = String(spentAt);
+          updated.push({ id: row.id });
         }
       }
-      return [];
+      return updated;
     }
 
     // --- generations -------------------------------------------------------

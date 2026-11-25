@@ -50,6 +50,15 @@ export const FREE_CREDIT_SPENT_MESSAGE =
 export const FREE_CREDIT_BUSY_MESSAGE =
   "Your 1 free generation per account is being written right now — if it doesn't produce copy, try again in a few minutes.";
 
+/**
+ * Visitor-facing copy when a request's claim was reclaimed while its model
+ * call was still running and the account's credit did NOT end up spent (the
+ * newer request that reclaimed it failed). When the credit did end up spent,
+ * the caller reports the spent message instead — `inspectFreeCredit` decides.
+ */
+export const FREE_CREDIT_RECLAIMED_MESSAGE =
+  "This request took too long and lost its claim on your 1 free generation per account — nothing was generated here. Please try again in a moment.";
+
 /** Visitor-facing copy for a signed-out visitor who tried to generate. */
 export const SIGNIN_REQUIRED_MESSAGE =
   "Sign in or create a free account to generate copy — 1 free generation per account.";
@@ -227,5 +236,36 @@ export async function settleFreeGeneration(
     // claim surfaces as busy until the stale window reclaims it; on success
     // the saved generation row already records the spend.
     console.error("[copyshelf] could not settle the free-generation claim", error);
+  }
+}
+
+/**
+ * Spend the credit atomically — but only if THIS request still holds its
+ * claim. The single conditional update (`where id = ? and state = 'claimed'`
+ * `returning id`) is both the spend and the answer: a row comes back only
+ * when the claim was still there to spend.
+ *
+ * This is the guard that closes the late-settlement race: a request whose
+ * claim was reclaimed as stale while its model call ran loses here, so its
+ * late success can never save a second generation row or double-spend the
+ * account's one credit — the newer request that reclaimed the claim owns the
+ * spend. A database error also reports "not held" (fail closed): the claim is
+ * left for the stale window or the failure release, never silently spent.
+ */
+export async function spendClaimIfHeld(
+  db: Sql,
+  claim: FreeCreditClaim,
+): Promise<boolean> {
+  try {
+    const rows = await db<Row>`
+      update free_generation_claims
+      set state = 'spent', spent_at = ${new Date().toISOString()}
+      where id = ${claim.id} and state = 'claimed'
+      returning id
+    `;
+    return rows.length > 0;
+  } catch (error) {
+    console.error("[copyshelf] could not spend the free-generation claim", error);
+    return false;
   }
 }

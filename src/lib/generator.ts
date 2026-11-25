@@ -7,7 +7,10 @@ import {
 } from "~/lib/accounts/quota";
 import {
   claimFreeGeneration,
+  inspectFreeCredit,
   settleFreeGeneration,
+  spendClaimIfHeld,
+  FREE_CREDIT_RECLAIMED_MESSAGE,
   SIGNIN_REQUIRED_MESSAGE,
   type FreeCreditClaim,
 } from "~/lib/accounts/free-credit";
@@ -445,6 +448,8 @@ export const generateCopy = createServerFn({ method: "POST" })
       // copy can never reach the user; nothing is saved for a rejected attempt,
       // and the credit claim is released in the finally below so a failed or
       // rejected generation never spends the account's one free generation.
+      // The save itself happens below, only after a free request's claim is
+      // confirmed still held — see the late-settlement guard there.
       outcome = await runGenerationAttempts({
         baseMessage,
         productName: data.productName,
@@ -452,11 +457,44 @@ export const generateCopy = createServerFn({ method: "POST" })
         rawNotes: data.rawNotes,
         call: (userMessage) =>
           callModel({ endpoint, apiKey, model, userMessage }),
-        // Saved for signed-in merchants only, and only after a validated success.
-        // saveGeneration never throws: a storage problem must not cost the
-        // merchant the copy that is already on its way to their screen.
-        onSave: (copy) => saveGeneration(db, account.id, data, copy),
       });
+
+      if (outcome.ok && activeClaim) {
+        // The late-settlement guard. The credit spends only if this request
+        // still holds its claim: a claim reclaimed as stale while the model
+        // call ran means a newer request was handed the account's one
+        // generation, so this late success must neither save a second row nor
+        // deliver copy as if it had spent the credit. Fail closed — an error
+        // checking the claim counts as not held, and the finally releases the
+        // claim for a retry.
+        const held = await spendClaimIfHeld(db, activeClaim);
+        if (!held) {
+          console.warn(
+            `[copyshelf] late free generation refused: its claim was reclaimed while the model ran (${String(account.email)})`,
+          );
+          const state = await inspectFreeCredit(db, account.id).catch(
+            () => null,
+          );
+          outcome = {
+            ok: false,
+            kind: "rejected",
+            reason: "format",
+            problem: "claim reclaimed while generating",
+            message:
+              state && state.credit === "spent"
+                ? state.message
+                : FREE_CREDIT_RECLAIMED_MESSAGE,
+          };
+        }
+      }
+
+      if (outcome.ok) {
+        // Saved for the signed-in merchant only after a validated success and
+        // (for a free account) a still-held claim. saveGeneration never
+        // throws: a storage problem must not cost the merchant the copy that
+        // is already on its way to their screen.
+        await saveGeneration(db, account.id, data, outcome.copy);
+      }
     } finally {
       // Success marks the claim spent; any failure (model error, rejected
       // output, timeout, nothing configured) releases it — the credit is only
