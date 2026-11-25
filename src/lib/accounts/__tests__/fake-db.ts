@@ -795,6 +795,40 @@ export class FakeDb {
       return updated;
     }
 
+    if (
+      text.startsWith(
+        "with spend as ( update free_generation_claims set state = 'spent'",
+      ) &&
+      text.includes("from spend returning id")
+    ) {
+      // The atomic spend-and-save (owner merge blocker 2026-11-25): ONE
+      // statement, so the fake must give it the atomicity the real one has.
+      // The spend matches only this claim row while it is still `claimed`,
+      // and the generations insert reads FROM the spend — zero spent rows
+      // commit nothing (a reclaimed claim saves nothing), one spent row
+      // commits both together, and a throw anywhere leaves the claim exactly
+      // as it was.
+      const [spentAt, claimId, genUserId, inputsJson, outputsJson] = values;
+      const claim = this.freeGenerationClaims.find(
+        (row) => row.id === String(claimId) && row.state === "claimed",
+      );
+      if (!claim) return []; // the update matched nothing: the insert reads an empty set
+      if (!this.users.some((user) => user.id === String(genUserId))) {
+        throw new Error("insert or update on table generations violates foreign key constraint");
+      }
+      claim.state = "spent";
+      claim.spent_at = String(spentAt);
+      const row: Row = {
+        id: this.id(),
+        user_id: String(genUserId),
+        inputs: JSON.parse(String(inputsJson)) as unknown,
+        outputs: JSON.parse(String(outputsJson)) as unknown,
+        created_at: new Date().toISOString(),
+      };
+      this.generations.push(row);
+      return [{ id: row.id }];
+    }
+
     // --- generations -------------------------------------------------------
     // All-time count (the free one-per-account rule reads successes ever, not
     // per day). Matched before the per-day count, which carries created_at.

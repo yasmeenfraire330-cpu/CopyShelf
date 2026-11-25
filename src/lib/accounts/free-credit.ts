@@ -1,4 +1,5 @@
 import type { Row, Sql } from "~/lib/accounts/types";
+import type { CopyBlocks, GenerationInput } from "~/lib/tones";
 
 /**
  * The free tier's one successful generation, enforced by the database.
@@ -274,5 +275,66 @@ export async function spendClaimIfHeld(
   } catch (error) {
     console.error("[copyshelf] could not spend the free-generation claim", error);
     return false;
+  }
+}
+
+/** What the one-statement spend-and-save reports to the endpoint. */
+export type SpendAndSaveResult =
+  | { held: true; id: string | null }
+  | { held: false };
+
+/**
+ * Spend the credit AND save the result in ONE statement — the owner's merge
+ * blocker for this PR (2026-11-25). Until now the endpoint spent the claim and
+ * then saved the generation as a second statement: a process dying in that gap
+ * left the claim `spent` with no `generations` row, so the customer lost their
+ * one free credit and got nothing. One statement has no gap.
+ *
+ * The statement is its own transaction: the conditional spend (`where id = ?
+ * and state = 'claimed' returning id`) and the generations insert — which
+ * reads FROM the spend, so it runs only for the rows the spend returned —
+ * commit both or neither. A claim reclaimed while the model ran matches zero
+ * rows here: nothing is committed, no second result is saved, and the newer
+ * claim is not touched. A failure anywhere is one statement's rollback, so the
+ * credit is left exactly as it was — retryable.
+ *
+ * Fail closed on an error, like `spendClaimIfHeld`: the caller cannot know
+ * whether a dropped connection committed, so a throw reports "not held" and
+ * the endpoint's finally releases the claim; if the commit did land, the
+ * `generations` row itself still marks the account spent (`inspectFreeCredit`
+ * counts any row, so the customer is never charged their credit twice).
+ */
+export async function spendAndSaveGeneration(
+  db: Sql,
+  claim: FreeCreditClaim,
+  userId: string,
+  inputs: GenerationInput,
+  outputs: CopyBlocks,
+): Promise<SpendAndSaveResult> {
+  try {
+    const rows = await db<Row>`
+      with spend as (
+        update free_generation_claims
+        set state = 'spent', spent_at = ${new Date().toISOString()}
+        where id = ${claim.id} and state = 'claimed'
+        returning id
+      )
+      insert into generations (user_id, inputs, outputs)
+      select ${userId}, ${JSON.stringify(inputs)}::jsonb, ${JSON.stringify(outputs)}::jsonb
+      from spend
+      returning id
+    `;
+    const id = rows[0]?.id;
+    // An empty result is the not-held answer (the spend matched no rows), not
+    // an error — only a returned row means this request spent and saved.
+    return rows.length > 0
+      ? { held: true, id: id === undefined ? null : String(id) }
+      : { held: false };
+  } catch (error) {
+    console.error(
+      "[copyshelf] could not spend the free credit and save the generation",
+      error,
+    );
+    return { held: false };
   }
 }

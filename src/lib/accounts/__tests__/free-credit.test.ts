@@ -10,11 +10,12 @@ import {
   claimFreeGeneration,
   inspectFreeCredit,
   settleFreeGeneration,
+  spendAndSaveGeneration,
   spendClaimIfHeld,
   type FreeCreditClaim,
 } from "../free-credit";
 import { resolveGenerationAllowance, usageForSession } from "../quota";
-import { saveGeneration } from "../save";
+import { listGenerations, saveGeneration } from "../save";
 import { resetSchemaCache } from "../schema";
 import { signUpUser } from "../users";
 import type { CopyBlocks, GenerationInput } from "~/lib/tones";
@@ -490,26 +491,174 @@ describe("case 3 — the generation row is written, then the process dies before
   });
 });
 
-describe("the crash window the brief asks about — the spend wins, then the process dies before the save", () => {
-  test("a credit is lost with no output: nothing saved, and the next visit reads spent", async () => {
+describe("the old crash window — spend wins, then the process dies before the save — is closed", () => {
+  test("a crash BEFORE the statement: the claim is untouched and the credit stays retryable", async () => {
     const user = await freshFreeAccount();
     const claim = await claimFreeGeneration(fake.sql, user.id);
     if (!claim.claimed) throw new Error("fresh account must claim");
 
-    // The spend wins (the claim is marked spent), then the process dies
-    // before saveGeneration runs. The request never answers — the browser
-    // shows its own failed-request state, no copy.
-    expect(await spendClaimIfHeld(fake.sql, claim.claim)).toBe(true);
+    // The process dies before the one-statement spend-and-save runs (the
+    // dropped-connection shape): the claim is left in 'claimed' and nothing
+    // is saved — the endpoint's finally, or the stale window, releases it.
+    expect(fake.freeGenerationClaims[0]?.state).toBe("claimed");
     expect(fake.generations).toHaveLength(0);
-    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
 
-    // The account is used up all the same: the next visit is refused as
-    // spent, with no generation row anywhere to show for it.
+    // After the stale window a new request reclaims the orphan and generates:
+    // the customer is never told the credit is used.
+    const orphanRow = fake.freeGenerationClaims[0];
+    if (!orphanRow) throw new Error("claim row missing");
+    orphanRow.claimed_at = new Date(Date.now() - (STALE_CLAIM_MS + 60_000)).toISOString();
+    const retry = await claimFreeGeneration(fake.sql, user.id);
+    expect(retry.claimed).toBe(true);
+    if (!retry.claimed) throw new Error("retry must reclaim the orphan");
+    const spent = await spendAndSaveGeneration(
+      fake.sql,
+      retry.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(spent.held).toBe(true);
+    expect(fake.generations).toHaveLength(1);
+  });
+
+  test("a crash AFTER the statement: the spend and its saved result stand together", async () => {
+    const user = await freshFreeAccount();
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    if (!claim.claimed) throw Error("fresh account must claim");
+
+    // The one statement commits (claim spent AND the row saved), then the
+    // process dies before responding. Both records exist — nothing to lose.
+    const spent = await spendAndSaveGeneration(
+      fake.sql,
+      claim.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(spent.held).toBe(true);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
+    expect(fake.generations).toHaveLength(1);
+
+    // The account is used up, and there IS something to show for it: the
+    // saved row is what History lists for the account.
     const next = await claimFreeGeneration(fake.sql, user.id);
     expect(next.claimed).toBe(false);
     if (!next.claimed) expect(next.reason).toBe("spent");
-    const state = await inspectFreeCredit(fake.sql, user.id);
-    expect(state.credit).toBe("spent");
+    expect((await listGenerations(fake.sql, user.id)).length).toBe(1);
+  });
+});
+
+describe("spendAndSaveGeneration — the one-statement spend-and-save (owner merge blocker 2026-11-25)", () => {
+  test("a held claim commits the spend and the save together", async () => {
+    const user = await freshFreeAccount();
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    if (!claim.claimed) throw new Error("fresh account must claim");
+
+    const spent = await spendAndSaveGeneration(
+      fake.sql,
+      claim.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(spent.held).toBe(true);
+    if (!spent.held) throw new Error("held claim must spend");
+    expect(spent.id).toBe(fake.generations[0]?.id);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
+    expect(fake.generations).toHaveLength(1);
+
+    // A second call for the same claim affects zero rows: the claim is
+    // already spent, so the statement saves nothing and reports not held.
+    const again = await spendAndSaveGeneration(
+      fake.sql,
+      claim.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(again.held).toBe(false);
+    expect(fake.generations).toHaveLength(1);
+  });
+
+  test("a reclaimed claim affects zero rows and never touches the newer claim", async () => {
+    const user = await freshFreeAccount();
+
+    // A's claim ages past the stale window while its model call runs; B
+    // reclaims and completes the account's one generation.
+    const a = await claimFreeGeneration(fake.sql, user.id);
+    if (!a.claimed) throw new Error("request A must claim");
+    const orphanRow = fake.freeGenerationClaims.find((row) => row.id === a.claim.id);
+    if (!orphanRow) throw new Error("claim row missing");
+    orphanRow.claimed_at = new Date(Date.now() - (STALE_CLAIM_MS + 60_000)).toISOString();
+    const b = await claimFreeGeneration(fake.sql, user.id);
+    if (!b.claimed) throw new Error("request B must reclaim the stale claim");
+    expect(b.claim.id).not.toBe(a.claim.id);
+    const bSpent = await spendAndSaveGeneration(
+      fake.sql,
+      b.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(bSpent.held).toBe(true);
+    expect(fake.generations).toHaveLength(1);
+
+    // A's late success: the statement affects zero rows — no second result,
+    // and B's newer claim is untouched (A's failure release matches nothing).
+    const late = await spendAndSaveGeneration(
+      fake.sql,
+      a.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(late.held).toBe(false);
+    expect(fake.generations).toHaveLength(1);
+    expect(fake.generations[0]?.user_id).toBe(user.id);
+    expect(fake.freeGenerationClaims).toHaveLength(1);
+    expect(fake.freeGenerationClaims[0]?.id).toBe(b.claim.id);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
+    await settleFreeGeneration(fake.sql, a.claim, "failure");
+    expect(fake.freeGenerationClaims).toHaveLength(1);
+    expect(fake.freeGenerationClaims[0]?.id).toBe(b.claim.id);
+  });
+
+  test("a failed statement commits nothing and the credit stays retryable", async () => {
+    const user = await freshFreeAccount();
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    if (!claim.claimed) throw new Error("fresh account must claim");
+
+    // The statement itself fails before commit (simulated storage failure):
+    // zero rows, and the claim is exactly as it was.
+    fake.failOn = /with spend as \( update free_generation_claims/;
+    const spent = await spendAndSaveGeneration(
+      fake.sql,
+      claim.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(spent.held).toBe(false);
     expect(fake.generations).toHaveLength(0);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("claimed");
+
+    // The endpoint's finally releases the claim on the failure, and an
+    // immediate retry generates successfully.
+    fake.failOn = null;
+    await settleFreeGeneration(fake.sql, claim.claim, "failure");
+    expect(fake.freeGenerationClaims).toHaveLength(0);
+    const retry = await claimFreeGeneration(fake.sql, user.id);
+    expect(retry.claimed).toBe(true);
+    if (!retry.claimed) throw new Error("retry must claim");
+    const retrySpent = await spendAndSaveGeneration(
+      fake.sql,
+      retry.claim,
+      user.id,
+      SAMPLE_INPUT,
+      SAMPLE_OUTPUTS,
+    );
+    expect(retrySpent.held).toBe(true);
+    expect(fake.generations).toHaveLength(1);
   });
 });

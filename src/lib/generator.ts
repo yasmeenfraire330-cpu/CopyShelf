@@ -9,7 +9,7 @@ import {
   claimFreeGeneration,
   inspectFreeCredit,
   settleFreeGeneration,
-  spendClaimIfHeld,
+  spendAndSaveGeneration,
   FREE_CREDIT_RECLAIMED_MESSAGE,
   SIGNIN_REQUIRED_MESSAGE,
   type FreeCreditClaim,
@@ -494,52 +494,67 @@ export const generateCopy = createServerFn({ method: "POST" })
             callModel({ endpoint, apiKey, model, userMessage }),
         });
 
-        if (outcome.ok && activeClaim) {
-          // The late-settlement guard. The credit spends only if this request
-          // still holds its claim: a claim reclaimed as stale while the model
-          // call ran means a newer request was handed the account's one
-          // generation, so this late success must neither save a second row nor
-          // deliver copy as if it had spent the credit. Fail closed — an error
-          // checking the claim counts as not held, and the finally releases the
-          // claim for a retry.
-          const held = await spendClaimIfHeld(db, activeClaim);
-          if (!held) {
-            console.warn(
-              `[copyshelf] late free generation refused: its claim was reclaimed while the model ran (${String(account.email)})`,
-            );
-            lateInspectState = await inspectFreeCredit(db, account.id).catch(
-              () => null,
-            );
-            lateGuardFired = true;
-            outcome = {
-              ok: false,
-              kind: "rejected",
-              reason: "format",
-              problem: "claim reclaimed while generating",
-              message:
-                lateInspectState && lateInspectState.credit === "spent"
-                  ? lateInspectState.message
-                  : FREE_CREDIT_RECLAIMED_MESSAGE,
-            };
-          }
-        }
-
         if (outcome.ok) {
-          // Saved for the signed-in merchant only after a validated success and
-          // (for a free account) a still-held claim. saveGeneration never
-          // throws: a storage problem must not cost the merchant the copy that
-          // is already on its way to their screen.
-          await saveGeneration(db, account.id, data, outcome.copy);
+          if (activeClaim) {
+            // The owner's merge blocker (2026-11-25): for a free account the
+            // credit spend and the history save are ONE statement, conditional
+            // on this request's claim row — `spendAndSaveGeneration`. A
+            // committed statement means the credit is spent AND the copy is in
+            // History, so a process dying between the two can no longer leave
+            // the claim spent with nothing saved.
+            const spent = await spendAndSaveGeneration(
+              db,
+              activeClaim,
+              account.id,
+              data,
+              outcome.copy,
+            );
+            if (!spent.held) {
+              // The late-settlement guard. The statement affected zero rows:
+              // this request's claim was reclaimed as stale while the model
+              // call ran (or the statement failed, which also reports "not
+              // held" and releases the claim in the finally for a retry), so a
+              // newer request owns the account's one generation and this late
+              // success must neither save a second row nor deliver copy as if
+              // it had spent the credit. Fail closed — an error checking the
+              // claim counts as not held.
+              console.warn(
+                `[copyshelf] late free generation refused: its claim was reclaimed while the model ran (${String(account.email)})`,
+              );
+              lateInspectState = await inspectFreeCredit(db, account.id).catch(
+                () => null,
+              );
+              lateGuardFired = true;
+              outcome = {
+                ok: false,
+                kind: "rejected",
+                reason: "format",
+                problem: "claim reclaimed while generating",
+                message:
+                  lateInspectState && lateInspectState.credit === "spent"
+                    ? lateInspectState.message
+                    : FREE_CREDIT_RECLAIMED_MESSAGE,
+              };
+            }
+          } else {
+            // Pro: no free claim to spend — save best-effort as before. The
+            // save never throws: a storage problem must not cost the merchant
+            // the copy that is already on its way to their screen.
+            await saveGeneration(db, account.id, data, outcome.copy);
+          }
         }
       }
     } finally {
-      // Success marks the claim spent; any failure (model error, rejected
-      // output, timeout, nothing configured) releases it — the credit is only
-      // spent by a successful generation. The settle's own outcome decides the
-      // verdict a failure return carries: released only when the release
-      // statement actually ran, unknown when it errored (the server cannot
-      // say), and at the late-settlement guard the fresh inspect decides —
-      // this request's claim no longer exists to release.
+      // The atomic statement has already marked a successful free spend (the
+      // success settle below re-affirms it — same state, never an undo); any
+      // failure (model error, rejected output, timeout, nothing configured,
+      // a spend-and-save statement that reported "not held") releases the
+      // claim — the credit is only ever spent together with its saved result.
+      // The settle's own outcome decides the verdict a failure return carries:
+      // released only when the release statement actually ran, unknown when it
+      // errored (the server cannot say), and at the late-settlement guard the
+      // fresh inspect decides — this request's claim no longer exists to
+      // release.
       if (activeClaim) {
         const success = !earlyFailure && outcome?.ok === true;
         const settled = await settleFreeGeneration(
