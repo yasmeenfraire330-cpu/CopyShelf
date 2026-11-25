@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { FakeDb } from "./fake-db";
 import {
   FREE_CREDIT_BUSY_MESSAGE,
+  FREE_CREDIT_RECLAIMED_MESSAGE,
   FREE_CREDIT_SPENT_MESSAGE,
   FREE_GENERATION_CAP,
   STALE_CLAIM_MS,
@@ -359,5 +360,156 @@ describe("the late-settlement race — a success arriving after its claim was re
     expect(again.claimed).toBe(false);
     if (!again.claimed) expect(again.reason).toBe("spent");
     expect(fake.generations).toHaveLength(1);
+  });
+});
+
+/**
+ * The owner's remaining claim-expiry cases (brief 2026-11-25): case 1 in BOTH
+ * completion orders, and the two crash windows the brief names. Same rules as
+ * the tests above — FakeDb, no database server, no model, no network — and
+ * each test mirrors the endpoint's real statement order: spend first, then
+ * save, then the settle in the handler's finally.
+ */
+describe("case 1 — A expires, B reclaims, both finish: each completion order", () => {
+  /** Backdate A's claim so it reads as stale while A's model call still runs. */
+  function agePastStale(claimId: string): void {
+    const row = fake.freeGenerationClaims.find((candidate) => candidate.id === claimId);
+    if (!row) throw new Error("claim row missing");
+    row.claimed_at = new Date(Date.now() - (STALE_CLAIM_MS + 60_000)).toISOString();
+  }
+
+  test("order A-then-B: A finishes first, saves nothing, and B's copy is the one result", async () => {
+    const user = await freshFreeAccount();
+
+    // A claims, then its claim ages past the stale window while it still runs.
+    const a = await claimFreeGeneration(fake.sql, user.id);
+    if (!a.claimed) throw new Error("request A must claim");
+    agePastStale(a.claim.id);
+
+    // B reclaims the orphan; its model call starts on a fresh claim row.
+    const b = await claimFreeGeneration(fake.sql, user.id);
+    if (!b.claimed) throw new Error("request B must reclaim the stale claim");
+    expect(b.claim.id).not.toBe(a.claim.id);
+
+    // A finishes FIRST. The late-settlement guard refuses: A's claim id is
+    // gone, so A spends nothing, saves nothing, and its failure release
+    // cannot touch B's row.
+    expect(await spendClaimIfHeld(fake.sql, a.claim)).toBe(false);
+    await settleFreeGeneration(fake.sql, a.claim, "failure");
+    expect(fake.generations).toHaveLength(0);
+    expect(fake.freeGenerationClaims).toHaveLength(1);
+    expect(fake.freeGenerationClaims[0]?.id).toBe(b.claim.id);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("claimed");
+
+    // What A's user sees at this moment: the credit is not spent yet (B is
+    // still running), so the handler's decision shows the reclaimed message —
+    // no copy, and no claim that anything was generated.
+    const stateForA = await inspectFreeCredit(fake.sql, user.id);
+    expect(stateForA.credit).toBe("busy");
+    const messageForA =
+      stateForA.credit === "spent" ? stateForA.message : FREE_CREDIT_RECLAIMED_MESSAGE;
+    expect(messageForA).toBe(FREE_CREDIT_RECLAIMED_MESSAGE);
+
+    // B finishes second: its claim is still held, so B spends, saves and
+    // delivers the account's one copy — the only successful result.
+    expect(await spendClaimIfHeld(fake.sql, b.claim)).toBe(true);
+    await saveGeneration(fake.sql, user.id, SAMPLE_INPUT, SAMPLE_OUTPUTS);
+    await settleFreeGeneration(fake.sql, b.claim, "success");
+
+    expect(fake.generations).toHaveLength(1);
+    expect(fake.freeGenerationClaims).toHaveLength(1);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
+    const state = await inspectFreeCredit(fake.sql, user.id);
+    expect(state.credit).toBe("spent");
+  });
+
+  test("order B-then-A: B's copy stands, and A's late success reports the spent message", async () => {
+    const user = await freshFreeAccount();
+
+    const a = await claimFreeGeneration(fake.sql, user.id);
+    if (!a.claimed) throw new Error("request A must claim");
+    agePastStale(a.claim.id);
+
+    const b = await claimFreeGeneration(fake.sql, user.id);
+    if (!b.claimed) throw new Error("request B must reclaim the stale claim");
+
+    // B finishes FIRST: spends, saves, delivers the one generation.
+    expect(await spendClaimIfHeld(fake.sql, b.claim)).toBe(true);
+    await saveGeneration(fake.sql, user.id, SAMPLE_INPUT, SAMPLE_OUTPUTS);
+    await settleFreeGeneration(fake.sql, b.claim, "success");
+    expect(fake.generations).toHaveLength(1);
+
+    // A finishes LAST: the guard refuses, nothing more is saved, and the
+    // account is used up by B's success — so A's user sees the spent message.
+    expect(await spendClaimIfHeld(fake.sql, a.claim)).toBe(false);
+    await settleFreeGeneration(fake.sql, a.claim, "failure");
+    expect(fake.generations).toHaveLength(1);
+    expect(fake.freeGenerationClaims).toHaveLength(1);
+
+    const stateForA = await inspectFreeCredit(fake.sql, user.id);
+    expect(stateForA.credit).toBe("spent");
+    const messageForA =
+      stateForA.credit === "spent" ? stateForA.message : FREE_CREDIT_RECLAIMED_MESSAGE;
+    expect(messageForA).toBe(FREE_CREDIT_SPENT_MESSAGE);
+  });
+});
+
+describe("case 3 — the generation row is written, then the process dies before the claim is marked spent", () => {
+  test("the saved row alone makes the account used up — no later request gets a second credit", async () => {
+    const user = await freshFreeAccount();
+
+    // The success row lands, the process dies before any claim finalize:
+    // the claim is left behind in 'claimed', spent_at null.
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    if (!claim.claimed) throw new Error("fresh account must claim");
+    await saveGeneration(fake.sql, user.id, SAMPLE_INPUT, SAMPLE_OUTPUTS);
+    expect(fake.generations).toHaveLength(1);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("claimed");
+    expect(fake.freeGenerationClaims[0]?.spent_at).toBeNull();
+
+    // The next request is refused as spent by the saved row alone.
+    const next = await claimFreeGeneration(fake.sql, user.id);
+    expect(next).toEqual({
+      claimed: false,
+      reason: "spent",
+      message: FREE_CREDIT_SPENT_MESSAGE,
+    });
+
+    // Even once the orphan claim ages past the stale window, the reclaim
+    // never resurrects the credit: the saved row refuses first, and no
+    // second generation is ever written.
+    const orphanRow = fake.freeGenerationClaims[0];
+    if (!orphanRow) throw new Error("claim row missing");
+    orphanRow.claimed_at = new Date(Date.now() - (STALE_CLAIM_MS + 60_000)).toISOString();
+    const muchLater = await claimFreeGeneration(fake.sql, user.id);
+    expect(muchLater.claimed).toBe(false);
+    if (!muchLater.claimed) expect(muchLater.reason).toBe("spent");
+    expect(fake.generations).toHaveLength(1);
+    const state = await inspectFreeCredit(fake.sql, user.id);
+    expect(state.credit).toBe("spent");
+  });
+});
+
+describe("the crash window the brief asks about — the spend wins, then the process dies before the save", () => {
+  test("a credit is lost with no output: nothing saved, and the next visit reads spent", async () => {
+    const user = await freshFreeAccount();
+    const claim = await claimFreeGeneration(fake.sql, user.id);
+    if (!claim.claimed) throw new Error("fresh account must claim");
+
+    // The spend wins (the claim is marked spent), then the process dies
+    // before saveGeneration runs. The request never answers — the browser
+    // shows its own failed-request state, no copy.
+    expect(await spendClaimIfHeld(fake.sql, claim.claim)).toBe(true);
+    expect(fake.generations).toHaveLength(0);
+    expect(fake.freeGenerationClaims[0]?.state).toBe("spent");
+
+    // The account is used up all the same: the next visit is refused as
+    // spent, with no generation row anywhere to show for it.
+    const next = await claimFreeGeneration(fake.sql, user.id);
+    expect(next.claimed).toBe(false);
+    if (!next.claimed) expect(next.reason).toBe("spent");
+    const state = await inspectFreeCredit(fake.sql, user.id);
+    expect(state.credit).toBe("spent");
+    expect(fake.generations).toHaveLength(0);
   });
 });
