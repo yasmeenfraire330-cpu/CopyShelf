@@ -531,7 +531,13 @@ describe("checkout refusals (each records the event and grants nothing)", () => 
     expect(fake.users[0]?.is_pro).toBe(false);
   });
 
-  test("a session with no price named anywhere is refused (fail closed)", async () => {
+  test("a session with no price named anywhere binds its reference and grants nothing yet (fail closed)", async () => {
+    // The REAL payload shape (finding 3(a), 2026-11-25): a genuine
+    // checkout.session.completed carries no line_items and the app holds no
+    // Stripe API key to fetch them, so the session alone cannot prove the
+    // price — and must not grant without one. What it does prove is the
+    // verified reference, so the reference is bound to the session's
+    // subscription and the grant waits for the invoice that carries the price.
     seedAccount();
     const token = await issuedToken(ACCOUNT_ID);
     const object = checkoutObject({ line_items: undefined }, token);
@@ -543,8 +549,14 @@ describe("checkout refusals (each records the event and grants nothing)", () => 
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.note).toBe("price_not_allowlisted");
+    expect(result.note).toBe("reference_bound_awaiting_price");
     expect(fake.users[0]?.is_pro).toBe(false);
+    expect(fake.purchases).toHaveLength(0);
+    // The bind, not the grant: the reference records the subscription it was
+    // spent on and stays spendable until an invoice proves the price.
+    expect(fake.purchaseReferences[0]?.status).toBe("issued");
+    expect(fake.purchaseReferences[0]?.stripe_subscription_id).toBe("sub_test_1");
+    expect(fake.stripeEvents.some((e) => e.event_id === "evt_noprice")).toBe(true);
   });
 
   test("a non-usd session is refused", async () => {

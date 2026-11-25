@@ -129,6 +129,15 @@ const STATEMENTS: string[] = [
    )`,
   `create index if not exists purchase_references_account_idx on purchase_references (account_id)`,
   `create index if not exists purchase_references_expires_idx on purchase_references (expires_at)`,
+  // The checkout-time binding (finding 3(a), 2026-11-25): a real
+  // checkout.session.completed payload carries no line_items and the app holds
+  // no Stripe API key to fetch them, so the grant waits for the subscription's
+  // first invoice (whose lines carry the price ids). The bind records WHICH
+  // subscription the verified reference was spent on, so that invoice can find
+  // the account and claim the reference. Nullable: references bound before it
+  // existed have no subscription id until their next checkout completes.
+  `alter table purchase_references add column if not exists stripe_subscription_id text`,
+  `create index if not exists purchase_references_subscription_idx on purchase_references (stripe_subscription_id)`,
   // Purchases (D3 design §3.2): one row per ACCEPTED payment, so "what was
   // bought" is answerable — the allowlisted price, the amount, the Stripe ids.
   // `stripe_event_id` is unique, which makes a redelivery a no-op here too.
