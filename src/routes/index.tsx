@@ -37,7 +37,6 @@ export const Route = createFileRoute("/")({
 
 const HERO_BENEFITS = [
   "Free to try",
-  "No signup required to generate",
   "No credit card required",
   "No complicated AI prompts",
 ];
@@ -102,18 +101,18 @@ const FEATURES = [
 
 /** Free-tier bullets for the pricing comparison — the limits as they actually run today. */
 const FREE_BENEFITS = [
-  "Real generation from your own notes — free while in beta",
+  "Real generation from your own notes — one free generation per account",
   "All four output blocks: title, 5 bullets, description, SEO meta — each with a copy button",
   "All four tones, plus optional words to include",
   "No credit card, no trial timer",
-  "Existing free limits: 6 generations per 10 minutes signed out, 20 a day with a free account",
+  "1 free generation per account — sign in or create a free account to use it",
 ];
 
 /** Benefit bullets for the Pro plan card — each one live today, verified. */
 const PRO_BENEFITS = [
   "Everything in Free — the same generator, the same four blocks and length rules, all four tones.",
   "Saved history: every generation you make while signed in is kept to your account, ready to copy again from your history page.",
-  "A far higher daily allowance — 500 generations a day, up from the free account's twenty — so long sessions and bigger catalogues don't stop mid-way.",
+  "A far higher daily allowance — 500 generations a day, against the free tier's 1 generation per account — so long sessions and bigger catalogues don't stop mid-way.",
 ];
 
 /** Header links for the mobile menu — the same four the desktop nav shows,
@@ -136,12 +135,12 @@ const HOME_FAQS = [
   {
     question: "Do I need an account?",
     answer:
-      "No. Signed out, you can generate on the per-visitor limit — six generations per ten minutes. A free account raises that to twenty generations a day; no card needed.",
+      "No. CopyShelf generates on an account: sign in or create a free account and your account gets 1 free generation per account — no card needed.",
   },
   {
     question: "What does Pro cost?",
     answer:
-      "$12 a month, or $120 a year (two months free). Pro adds saved history on your account and a far higher daily allowance — 500 generations a day. Checkout runs on Stripe's own hosted page.",
+      "$12 a month, or $120 a year (two months free). Pro raises your account to 500 generations a day, and keeps every generation in History. History is on every account: a free account keeps the one result it generated. New Pro purchases are paused right now.",
   },
   {
     question: "Will it invent details about my product?",
@@ -331,7 +330,7 @@ function Home() {
             <div className="max-w-2xl">
               <span className="inline-flex items-center gap-2 rounded-full border border-emerald-600/20 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-400/25 dark:bg-emerald-500/10 dark:text-emerald-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />
-                Beta — free to use right now
+                1 free generation per account
               </span>
               <h1 className="mt-4 text-4xl leading-[1.1] font-bold tracking-tight text-balance sm:text-5xl">
                 Better Product Listings. Less Time Writing.
@@ -557,7 +556,7 @@ function Home() {
                     href="/signup"
                     className="mt-2 inline-flex items-center justify-center rounded-xl px-5 py-2.5 text-sm font-semibold text-emerald-700 underline-offset-2 transition hover:bg-emerald-50 hover:underline dark:text-emerald-300 dark:hover:bg-emerald-500/10"
                   >
-                    Create a free account — twenty a day, no card
+                    Create a free account — 1 free generation, no card
                   </a>
                 </div>
               </div>

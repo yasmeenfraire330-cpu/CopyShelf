@@ -128,35 +128,42 @@ function ResultView({
 }
 
 /**
- * The panel a signed-in FREE account sees when its daily cap is reached, in
- * place of the bare error. Every number is the caller's own (from the refusal),
- * the price is the real one, and the checkout link is the same Stripe payment
- * link the pricing card uses. A Pro account hitting its abuse guard never sees
- * this panel — it gets the plain message instead.
+ * The panel a signed-in FREE account sees when its one free generation is
+ * spent, in place of the bare error. The wording is the owner's approved copy
+ * (2026-11-25) — the server's spent refusal carries the same body — and the
+ * price line is the real one. Checkout is paused, so the buy button renders
+ * disabled with the paused line beneath it. A Pro account hitting its abuse
+ * guard never sees this panel — it gets the plain message instead.
  */
 function UpgradePanel({
-  failure,
   paymentLinkUrl,
 }: {
-  failure: GenerationFailure;
   /** undefined = still fetching, null = checkout not connected, string = live link. */
   paymentLinkUrl: string | null | undefined;
 }) {
-  const cap = typeof failure.cap === "number" ? failure.cap : 20;
   return (
     <div
       role="alert"
       className="rounded-xl border border-emerald-300 bg-emerald-50 p-5 dark:border-emerald-400/30 dark:bg-emerald-500/10"
     >
       <p className="text-base font-bold text-emerald-900 dark:text-emerald-200">
-        You've used all {String(cap)} free generations today.
+        Your free generation is used.
       </p>
       <p className="mt-1 text-sm leading-relaxed text-emerald-900/90 dark:text-emerald-100/90">
-        {failure.message}
+        You've used your one free generation. New Pro purchases are paused. You can still view your
+        saved result in History.
       </p>
+      <a
+        href="/history"
+        className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-800 underline underline-offset-2 transition hover:text-emerald-900 dark:text-emerald-200 dark:hover:text-white"
+      >
+        View in History
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5" aria-hidden>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M13 6l6 6-6 6" />
+        </svg>
+      </a>
       <p className="mt-4 text-sm font-semibold text-emerald-900 dark:text-emerald-100">
-        CopyShelf Pro — $12/month. Pro removes the free tier's 20-generations-a-day limit and adds
-        saved history.
+        CopyShelf Pro — $12/month: 500 generations a day.
       </p>
       {paymentLinkUrl ? (
         <CheckoutButton
@@ -187,10 +194,6 @@ function UpgradePanel({
           )}
         </>
       )}
-      <p className="mt-3 text-xs leading-relaxed text-emerald-900/80 dark:text-emerald-100/80">
-        Checkout opens for your signed-in account — that's how Pro attaches to it. If you're signed
-        out, we'll take you to sign in first.
-      </p>
     </div>
   );
 }
@@ -203,6 +206,7 @@ const KNOWN_FAILURE_CODES: ReadonlyArray<GenerationFailure["code"]> = [
   "invalid_input",
   "rate_limited",
   "account_cap",
+  "signin_required",
 ];
 
 /**
@@ -222,6 +226,7 @@ function errorToFailure(error: unknown): GenerationFailure {
         used?: unknown;
         cap?: unknown;
         isPro?: unknown;
+        freeCredit?: unknown;
       };
       if (
         typeof record.code === "string" &&
@@ -244,6 +249,17 @@ function errorToFailure(error: unknown): GenerationFailure {
         }
         if (typeof record.isPro === "boolean") {
           failure.isPro = record.isPro;
+        }
+        // The server's verdict on the free credit rides the refusal too — the
+        // "still available" line renders only on `released`, never on a
+        // missing or malformed field.
+        if (
+          record.freeCredit === "released" ||
+          record.freeCredit === "spent" ||
+          record.freeCredit === "busy" ||
+          record.freeCredit === "unknown"
+        ) {
+          failure.freeCredit = record.freeCredit;
         }
         return failure;
       }
@@ -428,7 +444,7 @@ export function Generator() {
           </p>
         </div>
         <span className="inline-flex w-fit items-center rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-600/20 ring-inset dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-400/20">
-          Free while in beta
+          1 free generation per account
         </span>
       </div>
 
@@ -619,8 +635,13 @@ export function Generator() {
           </p>
           {usage?.signedIn && (
             <p className="mt-2 text-center text-xs font-medium text-slate-600 dark:text-slate-300">
-              {String(usage.used)} of {String(usage.cap)} used today
-              {usage.used >= usage.cap ? " — that's your day's allowance" : ""}
+              {String(usage.used)} of {String(usage.cap)} used
+              {usage.isPro ? " today" : ""}
+              {usage.used >= usage.cap
+                ? usage.isPro
+                  ? " — that's your day's allowance"
+                  : " — your 1 free generation per account is used"
+                : ""}
             </p>
           )}
           </form>
@@ -646,34 +667,50 @@ export function Generator() {
           )}
 
           {!loading && failure && failure.code === "account_cap" && failure.isPro === false && (
-            <UpgradePanel failure={failure} paymentLinkUrl={upgradeLink} />
+            <UpgradePanel paymentLinkUrl={upgradeLink} />
           )}
 
           {!loading && failure && !(failure.code === "account_cap" && failure.isPro === false) && (
             <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800 dark:border-red-400/30 dark:bg-red-500/10 dark:text-red-200">
               <p className="font-semibold">No copy generated</p>
               <p className="mt-1 leading-relaxed">{failure.message}</p>
-              {/* Anonymous visitors who hit the visitor cap get the one honest way
-                  to a higher allowance; signed-in users already have an account. */}
-              {failure.code === "rate_limited" && usage !== null && !usage.signedIn && (
+              {/* Only when the server itself says the claim was released — the
+                  free credit is genuinely still there. On `spent`, `busy`,
+                  `unknown` or a missing field, no such line. */}
+              {failure.freeCredit === "released" && (
+                <p className="mt-2 font-semibold text-red-900 dark:text-red-100">
+                  Your free generation wasn't used — it's still available. Try again.
+                </p>
+              )}
+              {/* The free credit lives on an account, so a signed-out visitor
+                  who submits gets the prompt — and the one honest way to it. */}
+              {failure.code === "signin_required" && (
                 <div className="mt-3 space-y-1.5 text-sm">
                   <a
                     href="/signup"
                     className="inline-flex items-center gap-1.5 font-semibold text-red-900 underline underline-offset-2 transition hover:text-red-700 dark:text-red-100 dark:hover:text-white"
                   >
-                    Create a free account — twenty generations a day, no card
+                    Create a free account — 1 free generation per account, no card
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="h-3.5 w-3.5" aria-hidden>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M13 6l6 6-6 6" />
                     </svg>
                   </a>
                   <p className="text-xs leading-relaxed text-red-800/80 dark:text-red-200/80">
-                    CopyShelf Pro ($12/month) adds saved history and a far higher daily allowance.
+                    Already have one?{" "}
+                    <a
+                      href="/signin"
+                      className="font-semibold underline underline-offset-2 hover:text-red-700 dark:text-red-100"
+                    >
+                      Sign in
+                    </a>{" "}
+                    to use it. CopyShelf Pro ($12/month) adds saved history and 500 generations a day.
                   </p>
                 </div>
               )}
               {failure.code !== "not_configured" &&
                 failure.code !== "rate_limited" &&
-                failure.code !== "account_cap" && (
+                failure.code !== "account_cap" &&
+                failure.code !== "signin_required" && (
                   <button
                     type="button"
                     onClick={() => void run(lastSubmitted ?? form)}

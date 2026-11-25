@@ -28,7 +28,7 @@ export const Route = createFileRoute("/faq")({
 /**
  * Every answer here describes only what CopyShelf does today, as built — no
  * planned features stated as live, no invented metrics, testimonials or
- * guarantees. The numbers (60/5/100–150/155, 6 per 10 minutes, 20/day, 500/day,
+ * guarantees. The numbers (60/5/100–150/155, 1 per account, 500/day,
  * $12/month) are the same ones enforced in src/lib/generator.ts,
  * src/lib/rate-limit.ts and src/lib/accounts/quota.ts.
  */
@@ -62,10 +62,9 @@ const FAQS: { question: string; answer: ReactNode }[] = [
           fresh version and counts again.
         </p>
         <p className="mt-3">
-          For signed-in accounts, only successful generations count against the daily allowance: if
-          the writing service fails or its reply doesn’t meet the format rules, nothing is counted.
-          Signed out, the per-visitor limit counts each request that gets through to the writing
-          service.
+          For signed-in accounts, only successful generations count against the allowance: if
+          the writing service fails or its reply doesn’t meet the format rules, nothing is counted
+          and your credit is still there.
         </p>
       </>
     ),
@@ -75,11 +74,11 @@ const FAQS: { question: string; answer: ReactNode }[] = [
     answer: (
       <>
         <p>
-          The generator is free to try while CopyShelf is in beta. CopyShelf Pro is{" "}
-          <strong>$12/month</strong> (or $120/year — two months free) and adds saved history plus a
-          far higher daily allowance: 500 generations a day, up from the free account’s twenty.
-          Checkout runs on Stripe’s own hosted page, and you’re sent back to CopyShelf after
-          paying.
+          The generator is free to try with an account — 1 free generation per account, no card
+          needed. CopyShelf Pro is <strong>$12/month</strong> (or $120/year — two months free) and
+          adds saved history plus a far higher allowance: 500 generations a day, against the free
+          tier’s one generation per account. Checkout runs on Stripe’s own hosted page, and you’re
+          sent back to CopyShelf after paying.
         </p>
         <p className="mt-3">
           <a href="/#pricing" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
@@ -94,14 +93,15 @@ const FAQS: { question: string; answer: ReactNode }[] = [
     answer: (
       <>
         <p>
-          Signed out: six generations per visitor per ten minutes — plus a site-wide hourly
-          ceiling that protects the beta as a whole. With a free account: twenty generations a
-          day. CopyShelf Pro raises that to 500 a day. When you reach a cap, you’re told how long
-          to wait, and the counter resets on its own.
+          With a free account: 1 free generation per account, ever — not per day. Once that
+          generation has succeeded, the account shows as used up. CopyShelf Pro raises that to
+          500 a day. When you reach a limit, you’re told so plainly; the Pro allowance resets on
+          its own each day.
         </p>
         <p className="mt-3">
           The generator is the same on every tier — same four blocks, same length rules. What Pro
-          adds is saved history and the higher allowance.
+          adds is the higher allowance: 500 generations a day, and
+          every generation kept in History. A free account keeps the one result it generated.
         </p>
       </>
     ),
@@ -110,9 +110,10 @@ const FAQS: { question: string; answer: ReactNode }[] = [
     question: "Do I need an account?",
     answer: (
       <p>
-        No — you can use the generator signed out on the per-visitor limit. An account (email +
-        password) raises the allowance to twenty generations a day and saves every generation you
-        make to your account.
+        Yes — the free credit lives on an account, so CopyShelf asks you to sign in or create one
+        (email + password) before generating. Creating it is free and no card is needed, and your
+        account gets 1 free generation. Signing in also saves that result, so you can reopen it in
+        History whenever you want.
       </p>
     ),
   },
@@ -188,7 +189,8 @@ const FAQS: { question: string; answer: ReactNode }[] = [
         <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
           support@getcopyshelf.com
         </a>
-        .
+        , and the subscription is canceled — your account returns to the free tier’s allowance of
+        1 free generation per account.
       </p>
     ),
   },
