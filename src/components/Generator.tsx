@@ -4,6 +4,10 @@ import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
 import { CheckoutButton } from "~/components/CheckoutButton";
 import { getBillingStatus, CHECKOUT_PAUSED } from "~/lib/billing";
 import {
+  DESCRIPTION_MAX_WORDS,
+  DESCRIPTION_MIN_WORDS,
+} from "~/lib/generation-core";
+import {
   generateCopy,
   getGeneratorStatus,
   type GenerationFailure,
@@ -97,7 +101,7 @@ function ResultView({
 
       <OutputCard
         title="Description"
-        helper={`${String(result.analysis.descriptionWords)} words (target 100–150)`}
+        helper={`${String(result.analysis.descriptionWords)} words (target ${DESCRIPTION_MIN_WORDS}–${DESCRIPTION_MAX_WORDS})`}
         copyKey="description"
         copyText={copy.description}
         clipboard={clipboard}

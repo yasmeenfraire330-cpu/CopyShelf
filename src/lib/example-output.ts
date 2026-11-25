@@ -6,7 +6,7 @@ import type { CopyBlocks, ToneId } from "~/lib/tones";
  * This is NOT model output — it was written by hand to match the exact format
  * the generator produces, and it must obey the same hard rules enforced in
  * src/lib/generator.ts (parseCopy): title ≤ 60 characters, exactly 5 bullets,
- * a 100–150-word description, meta description ≤ 155 characters. Those limits
+ * a 60–150-word description, meta description ≤ 155 characters. Those limits
  * are asserted by src/lib/__tests__/example-output.test.ts so the example can
  * never drift out of spec.
  *

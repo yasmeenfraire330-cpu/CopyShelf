@@ -75,7 +75,7 @@ const AUDIENCES = [
 const FEATURES = [
   {
     title: "Four blocks from one pass",
-    body: "A product title (60 characters or fewer), exactly five benefit bullets, a 100–150-word description and an SEO meta description (155 characters or fewer) — written together, in one tone.",
+    body: "A product title (60 characters or fewer), exactly five benefit bullets, a 60–150-word description and an SEO meta description (155 characters or fewer) — written together, in one tone.",
   },
   {
     title: "Copy buttons on every block",

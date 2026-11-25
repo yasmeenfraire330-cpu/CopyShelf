@@ -23,7 +23,15 @@ import type { CopyBlocks } from "~/lib/tones";
  * failure and nothing invented reaches the user.
  */
 
-export const DESCRIPTION_MIN_WORDS = 100;
+/**
+ * The floor sits below what the model honestly writes for sparse notes:
+ * 2026-11-25, on the walnut cutting board (reviews/factcheck-regression-
+ * 2026-11-25.md), every attempt cleared the fact check but died here at 65,
+ * 75 and 89 words — the only way to reach 100 was padding with detail the
+ * fact check then rejects. At 60 the honest short listing ships; a stub
+ * still refuses.
+ */
+export const DESCRIPTION_MIN_WORDS = 60;
 export const DESCRIPTION_MAX_WORDS = 150;
 export const TITLE_MAX = 60;
 export const META_MAX = 155;

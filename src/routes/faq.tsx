@@ -28,7 +28,7 @@ export const Route = createFileRoute("/faq")({
 /**
  * Every answer here describes only what CopyShelf does today, as built — no
  * planned features stated as live, no invented metrics, testimonials or
- * guarantees. The numbers (60/5/100–150/155, 1 per account, 500/day,
+ * guarantees. The numbers (60/5/60–150/155, 1 per account, 500/day,
  * $12/month) are the same ones enforced in src/lib/generator.ts,
  * src/lib/rate-limit.ts and src/lib/accounts/quota.ts.
  */
@@ -41,7 +41,7 @@ const FAQS: { question: string; answer: ReactNode }[] = [
           You type what you know about a product — its name, an optional category, your raw notes
           (messy is fine), an optional target customer — and pick one of four tones. CopyShelf
           writes four blocks of listing copy from that: a product title (at most 60 characters),
-          exactly five benefit bullets, a 100–150-word description, and an SEO meta description (at
+          exactly five benefit bullets, a 60–150-word description, and an SEO meta description (at
           most 155 characters).
         </p>
         <p className="mt-3">

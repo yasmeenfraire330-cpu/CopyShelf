@@ -223,7 +223,7 @@ function EtsyListingsGuide() {
             Draft the copy, then paste it into the listing form: fill in the product name,
             category, and your raw notes — including the Etsy-specific facts like personalisation
             options and made-to-order timing — and pick the tone the rest of your shop uses. You'll
-            get a title, five benefit bullets, a 100–150-word description and an SEO meta
+            get a title, five benefit bullets, a 60–150-word description and an SEO meta
             description, each with a copy button. The generated title comes in under 60 characters,
             which leaves you most of Etsy's 140-character field to add extra search phrases from
             the title section above.

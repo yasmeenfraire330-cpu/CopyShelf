@@ -18,6 +18,8 @@ import {
 import { saveGeneration } from "~/lib/accounts/save";
 import { resolveSessionUser } from "~/lib/accounts/server";
 import {
+  DESCRIPTION_MAX_WORDS,
+  DESCRIPTION_MIN_WORDS,
   type AttemptOutcome,
   type ModelReply,
   runGenerationAttempts,
@@ -136,7 +138,7 @@ Return STRICT JSON only — no markdown fences, no commentary, exactly these key
 {
   "title": "string, at most 60 characters, plain text, the product name plus its clearest buyer benefit",
   "bullets": ["string", "string", "string", "string", "string"],
-  "description": "string, 100 to 150 words, 2-3 short paragraphs separated by \\n\\n",
+  "description": "string, ${DESCRIPTION_MIN_WORDS} to ${DESCRIPTION_MAX_WORDS} words, 2-3 short paragraphs separated by \\n\\n",
   "metaDescription": "string, at most 155 characters, one sentence, for search results"
 }
 

@@ -1,5 +1,9 @@
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
 import { EXAMPLE_COPY, EXAMPLE_INPUT } from "~/lib/example-output";
+import {
+  DESCRIPTION_MAX_WORDS,
+  DESCRIPTION_MIN_WORDS,
+} from "~/lib/generation-core";
 
 /**
  * The landing page's "Example output" section: the four copy blocks in the exact
@@ -104,7 +108,7 @@ export function ExampleOutput() {
 
           <OutputCard
             title="Description"
-            helper={`${String(wordCount(description))} words (target 100–150)`}
+            helper={`${String(wordCount(description))} words (target ${DESCRIPTION_MIN_WORDS}–${DESCRIPTION_MAX_WORDS})`}
             copyKey="example-description"
             copyText={description}
             clipboard={clipboard}
@@ -129,7 +133,7 @@ export function ExampleOutput() {
 
         <p className="mt-3 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
           Fixed example text, kept to the same length rules as every real generation (title ≤ 60
-          characters, 5 bullets, 100–150-word description, meta ≤ 155 characters). The copy buttons
+          characters, 5 bullets, 60–150-word description, meta ≤ 155 characters). The copy buttons
           here copy the example itself.
         </p>
       </div>
