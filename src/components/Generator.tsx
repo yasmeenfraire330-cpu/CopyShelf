@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
 import { CheckoutButton } from "~/components/CheckoutButton";
-import { getBillingStatus } from "~/lib/billing";
+import { getBillingStatus, CHECKOUT_PAUSED } from "~/lib/billing";
 import {
   generateCopy,
   getGeneratorStatus,
@@ -155,7 +155,8 @@ function UpgradePanel({
         {failure.message}
       </p>
       <p className="mt-4 text-sm font-semibold text-emerald-900 dark:text-emerald-100">
-        CopyShelf Pro — $12/month: unlimited reasonable use + saved history.
+        CopyShelf Pro — $12/month. Pro removes the free tier's 20-generations-a-day limit and adds
+        saved history.
       </p>
       {paymentLinkUrl ? (
         <CheckoutButton
@@ -179,8 +180,9 @@ function UpgradePanel({
           </button>
           {paymentLinkUrl === null && (
             <p className="mt-2 text-xs text-emerald-900/80 dark:text-emerald-100/80">
-              Checkout is being connected — the button switches on shortly. Your allowance resets on
-              its own; nothing else to do meanwhile.
+              {CHECKOUT_PAUSED
+                ? "CopyShelf Pro checkout is paused. You can still use the free tier without a card."
+                : "Checkout isn't available right now. Your allowance resets on its own; nothing else to do meanwhile."}
             </p>
           )}
         </>

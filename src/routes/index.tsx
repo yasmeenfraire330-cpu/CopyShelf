@@ -6,10 +6,11 @@ import { ExampleOutput } from "~/components/ExampleOutput";
 import { Generator } from "~/components/Generator";
 import { AccountMenu } from "~/components/AccountMenu";
 import { CheckoutButton } from "~/components/CheckoutButton";
+import { MobileMenu } from "~/components/MobileMenu";
 import { GUIDES } from "~/lib/guides";
 import { SITE_URL, socialMeta } from "~/lib/social";
 import { currentUser, type SessionState } from "~/lib/accounts/server";
-import { getBillingStatus, proPlanActionState } from "~/lib/billing";
+import { CHECKOUT_PAUSED, getBillingStatus, proPlanActionState } from "~/lib/billing";
 import { LivingLogo } from "~/components/LivingLogo";
 
 const PAGE_TITLE = "CopyShelf — Turn product notes into listing copy";
@@ -113,6 +114,15 @@ const PRO_BENEFITS = [
   "Everything in Free — the same generator, the same four blocks and length rules, all four tones.",
   "Saved history: every generation you make while signed in is kept to your account, ready to copy again from your history page.",
   "A far higher daily allowance — 500 generations a day, up from the free account's twenty — so long sessions and bigger catalogues don't stop mid-way.",
+];
+
+/** Header links for the mobile menu — the same four the desktop nav shows,
+ * so Pricing and FAQ stay reachable below the `sm` breakpoint. */
+const HEADER_LINKS = [
+  { label: "How it works", href: "#how-it-works" },
+  { label: "Who it's for", href: "#who-its-for" },
+  { label: "Pricing", href: "#pricing" },
+  { label: "FAQ", href: "/faq" },
 ];
 
 /** Condensed FAQ for the landing page. Answers stay consistent with /faq — the
@@ -255,14 +265,11 @@ function Home() {
             ) : (
               <p className="text-sm leading-relaxed font-medium">
                 You're in — welcome to CopyShelf Pro.{" "}
-                <a href="/signup" className="font-bold underline underline-offset-2">
-                  Create an account
-                </a>{" "}
-                or{" "}
                 <a href="/signin" className="font-bold underline underline-offset-2">
-                  sign in
+                  Sign in
                 </a>{" "}
-                with the email you paid with, and your saved history and higher allowance switch on.
+                with the account you used at checkout — Pro is tied to the account you sign in
+                with, and your saved history and higher allowance switch on there.
               </p>
             )}
             <button
@@ -299,6 +306,7 @@ function Home() {
               FAQ
             </a>
           </nav>
+          <MobileMenu links={HEADER_LINKS} />
           <div className="flex items-center gap-2">
             <AccountMenu compact />
             <a
@@ -623,6 +631,25 @@ function Home() {
                     >
                       Checking your plan…
                     </button>
+                  ) : CHECKOUT_PAUSED ? (
+                    // Checkout pause (owner instruction, 2026-11-23): the
+                    // flag in billing.ts forces both link URLs to null, so
+                    // this branch is what renders. The control is disabled
+                    // and carries no href anywhere in its subtree.
+                    <>
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        className="inline-flex cursor-not-allowed items-center justify-center gap-2 rounded-xl bg-slate-200 px-5 py-3 text-sm font-semibold text-slate-500 dark:bg-white/10 dark:text-slate-400"
+                      >
+                        Get CopyShelf Pro
+                      </button>
+                      <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                        CopyShelf Pro checkout is paused. You can still use the free tier without a
+                        card.
+                      </p>
+                    </>
                   ) : paymentLinkUrl ? (
                     <CheckoutButton
                       plan="monthly"
@@ -645,29 +672,43 @@ function Home() {
                       </button>
                       {paymentLinkUrl === null && (
                         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                          Payments open shortly — checkout is being connected. The free tier stays
-                          available meanwhile.
+                          Checkout isn't available right now. The free tier stays available.
                         </p>
                       )}
                     </>
                   )}
-                  {proPlanAction === "buy" && yearlyLinkUrl && paymentLinkUrl && (
-                    <CheckoutButton
-                      plan="yearly"
-                      className="mt-2 inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600/30 px-5 py-2.5 text-sm font-semibold text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:border-emerald-400/40 dark:text-emerald-300 dark:hover:bg-emerald-500/10"
-                    >
-                      Prefer yearly? $120/year — 2 months free
-                    </CheckoutButton>
+                  {proPlanAction === "buy" &&
+                    (CHECKOUT_PAUSED ? (
+                      // Paused: the yearly choice stays visible and clearly
+                      // unavailable — it must not disappear, and it must not
+                      // be a link.
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        className="mt-2 inline-flex cursor-not-allowed items-center justify-center gap-1.5 rounded-xl border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-400 dark:border-white/15 dark:text-slate-500"
+                      >
+                        Prefer yearly? $120/year — 2 months free
+                      </button>
+                    ) : yearlyLinkUrl && paymentLinkUrl ? (
+                      <CheckoutButton
+                        plan="yearly"
+                        className="mt-2 inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-600/30 px-5 py-2.5 text-sm font-semibold text-emerald-700 transition hover:border-emerald-600 hover:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 dark:border-emerald-400/40 dark:text-emerald-300 dark:hover:bg-emerald-500/10"
+                      >
+                        Prefer yearly? $120/year — 2 months free
+                      </CheckoutButton>
+                    ) : null)}
+                  {!CHECKOUT_PAUSED && (
+                    <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
+                      Checkout happens on Stripe's own hosted page; you're sent back here after
+                      paying. One tip:{" "}
+                      <a href="/signin" className="underline decoration-dotted underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-300">
+                        sign in
+                      </a>{" "}
+                      first — checkout is opened for your account, and that's how your purchase
+                      attaches to it and unlocks saved history.
+                    </p>
                   )}
-                  <p className="mt-3 text-xs text-slate-500 dark:text-slate-400">
-                    Checkout happens on Stripe's own hosted page; you're sent back here after
-                    paying. One tip:{" "}
-                    <a href="/signin" className="underline decoration-dotted underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-300">
-                      sign in
-                    </a>{" "}
-                    first — checkout is opened for your account, and that's how your purchase
-                    attaches to it and unlocks saved history.
-                  </p>
                 </div>
               </div>
             </div>
