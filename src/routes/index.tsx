@@ -15,7 +15,7 @@ import { LivingLogo } from "~/components/LivingLogo";
 
 const PAGE_TITLE = "CopyShelf — Turn product notes into listing copy";
 const PAGE_DESCRIPTION =
-  "From messy product notes to paste-ready listing copy — title, 5 benefit bullets, description and SEO meta, in your tone. Free to try, no signup.";
+  "From messy product notes to paste-ready listing copy — title, 5 benefit bullets, description and SEO meta, in your tone. Free to try — one free generation per account.";
 
 export const Route = createFileRoute("/")({
   component: Home,

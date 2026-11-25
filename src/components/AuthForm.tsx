@@ -60,8 +60,8 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
       </h1>
       <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
         {isSignup
-          ? "Your account is where the free credit lives — 1 free generation per account, and it keeps you signed in. Saved history and higher limits come with CopyShelf Pro."
-          : "Sign in to use your account. Saved history and higher limits are part of CopyShelf Pro."}
+          ? "Your account is where the free credit lives — 1 free generation per account, and it keeps you signed in. Pro adds saved history and higher limits; new Pro purchases are paused right now."
+          : "Sign in to use your account and its free generation. Pro adds saved history and higher limits; new Pro purchases are paused right now."}
       </p>
 
       <form onSubmit={(event) => void onSubmit(event)} className="mt-6 space-y-4">
@@ -140,7 +140,7 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
         </a>
       </p>
       <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-        The generator works without an account too —{" "}
+        You need to be signed in to generate —{" "}
         <a href="/" className="underline underline-offset-2 hover:text-slate-700 dark:hover:text-slate-300">
           back to the free generator
         </a>
