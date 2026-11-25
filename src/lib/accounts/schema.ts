@@ -84,8 +84,18 @@ const STATEMENTS: string[] = [
      subscription_id text,
      email text,
      event_created bigint,
-     processed_at timestamptz not null default now()
-   )`,
+     processed_at timestamptz not null default now(),
+     payload jsonb
+  )`,
+  // The invoice payload column (option A, invoice-before-checkout proposal
+  // 2026-11-25): a paid invoice delivered BEFORE the checkout that binds its
+  // subscription's reference is recorded here with its own object, so the later
+  // bind can RE-APPLY it through the same invoice grant path — the app holds no
+  // Stripe API key, so the bind-time catch-up's only source of the invoice's
+  // price evidence is this record. Nullable: only paid-invoice grant-path
+  // records carry it; every other row (and legacy rows) stay null and are
+  // invisible to the catch-up.
+  `alter table stripe_events add column if not exists payload jsonb`,
   // The guard queries anchor on whichever ids/email an event carries.
   `create index if not exists stripe_events_subscription_idx on stripe_events (subscription_id)`,
   `create index if not exists stripe_events_customer_idx on stripe_events (customer_id)`,
