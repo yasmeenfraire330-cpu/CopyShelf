@@ -176,6 +176,91 @@ export async function claimReference(
   return rows.length > 0;
 }
 
+// --- the checkout-time binding (finding 3(a), 2026-11-25) --------------------
+
+/**
+ * Record, on a still-spendable reference, WHICH subscription the paid checkout
+ * session created.
+ *
+ * A real `checkout.session.completed` payload carries no `line_items` (the
+ * endpoint cannot expand them; the app holds no Stripe API key), so the
+ * checkout grant cannot verify a price at the session — and must not grant
+ * without one. What the session does prove is the verified reference, so the
+ * grant path binds it to the session's subscription instead and lets the
+ * subscription's first invoice (whose line items carry the price ids) do the
+ * allowlisted grant. The bind changes no status: the reference stays `issued`
+ * and is claimed only when the invoice actually grants, so a foreign payment
+ * bound in between cannot burn the buyer's reference (its invoice is refused
+ * on the price, and the next checkout re-binds over the stale pointer).
+ * Conditional on `issued` like every other reference transition; a lost bind
+ * (0 rows) means another delivery spent or expired the reference mid-flight.
+ */
+export async function bindReferenceToSubscription(
+  db: Sql,
+  id: string,
+  subscriptionId: string,
+  checkoutSessionId: string,
+): Promise<boolean> {
+  const rows = await db<Row>`
+    update purchase_references
+       set stripe_subscription_id = ${subscriptionId}, checkout_session_id = ${checkoutSessionId}
+     where id = ${id} and status = 'issued'
+    returning id
+  `;
+  return rows.length > 0;
+}
+
+/**
+ * The still-spendable reference bound to a subscription at checkout time, or
+ * null. This is the invoice grant's FIRST account tier: the invoice is the
+ * payload that carries the price, and the binding is the D3 account-binding
+ * for the subscription the verified reference was spent on. Only `issued`
+ * references answer — once claimed (granted), renewals match through the
+ * stored subscription id and the purchases record like before. Expiry is
+ * deliberately not re-checked here: the bind happened while the reference was
+ * live, and the invoice is Stripe's proof the money moved, so a late-delivered
+ * first invoice still grants the buyer who paid.
+ */
+export async function findReferenceBoundToSubscription(
+  db: Sql,
+  subscriptionId: string,
+): Promise<{ id: string; accountId: string } | null> {
+  if (!subscriptionId) return null;
+  const rows = await db<Row>`
+    select id, account_id from purchase_references
+     where stripe_subscription_id = ${subscriptionId} and status = 'issued'
+     order by issued_at desc
+     limit 1
+  `;
+  const row = rows[0];
+  if (!row) return null;
+  const id = String(row.id);
+  const accountId = typeof row.account_id === "string" ? row.account_id : "";
+  if (!id || !accountId) return null;
+  return { id, accountId };
+}
+
+/**
+ * The single-use claim for a bound reference — the same conditional
+ * `issued → paid` gate as `claimReference`, run by the invoice grant when the
+ * allowlisted price is proven. It deliberately does NOT touch
+ * `checkout_session_id`: the bind already recorded the session the buyer paid
+ * through, and an invoice event has no session id to put there.
+ */
+export async function claimBoundReference(
+  db: Sql,
+  id: string,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const rows = await db<Row>`
+    update purchase_references
+       set status = 'paid', used_at = ${new Date(now).toISOString()}
+     where id = ${id} and status = 'issued'
+    returning account_id
+  `;
+  return rows.length > 0;
+}
+
 // --- the durable purchase record ---------------------------------------------
 
 export type PurchaseRecord = {
