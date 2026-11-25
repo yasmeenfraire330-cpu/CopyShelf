@@ -123,16 +123,14 @@ describe("a fact-gate rejection costs the account nothing", () => {
     const rowsBefore = fake.generations.length;
 
     const run = runWith([
-      // Every attempt invents claims the thin notes never state — the audit's
-      // exact harm — so the run must end in the facts rejection after the
-      // retry AND the plain-restatement last resort (2026-11-25).
-      reply(
-        "Its substantial weight and balanced feel make it a pleasure to hold.",
-      ),
-      reply(
-        "It is an eco-friendly, sustainable choice, completely recyclable.",
-      ),
-      reply("It keeps your drinks hot for hours and never chips."),
+      // Every attempt invents claims the thin notes never state, drawn from
+      // the four kept families (the 2026-11-25 narrowing deleted the
+      // physical/performance vocabulary, whose words are prose now) — so the
+      // run must end in the facts rejection after the retry AND the
+      // plain-restatement last resort (2026-11-25).
+      reply("It holds 500 ml for the biggest pour of the day."),
+      reply("The porcelain body makes it the best-selling mug in the shop."),
+      reply("It is FDA-approved and trusted by thousands of happy customers."),
     ]);
     const outcome = await run.promise;
 
@@ -151,9 +149,7 @@ describe("a fact-gate rejection costs the account nothing", () => {
     // Guard against a false pass: the identical onSave wiring must really
     // insert when the fact check passes, so "unchanged" above means something.
     const run = runWith([
-      reply(
-        "Its substantial weight and balanced feel make it a pleasure to hold.",
-      ),
+      reply("It holds 500 ml for the biggest pour of the day."),
       reply(
         "A ceramic mug in a bright blue glaze, holding 350 ml and safe in the dishwasher.",
       ),

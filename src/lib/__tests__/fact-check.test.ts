@@ -107,17 +107,58 @@ function runWith(replies: ModelReply[], notes: string = THIN_NOTES) {
   return { promise, calls, saved };
 }
 
-describe("claim families cover the four audited groups", () => {
-  test("physical, performance, certification and environmental all have terms", () => {
-    const families = new Set<ClaimFamily>(
+describe("claim families — exactly the four owner-approved groups (2026-11-25)", () => {
+  test("figures, materials, certification and superlatives all have terms", () => {
+    const families = new Set<string>(
       CLAIM_TERMS.map((term) => term.family),
     );
     expect([...families].sort()).toEqual([
       "certification",
-      "environmental",
-      "performance",
-      "physical",
+      "figures",
+      "materials",
+      "superlatives",
     ]);
+  });
+
+  test("the physical, performance and environmental families are gone outright", () => {
+    const families = new Set<string>(
+      CLAIM_TERMS.map((term) => term.family),
+    );
+    for (const gone of ["physical", "performance", "environmental"]) {
+      expect(families.has(gone)).toBe(false);
+    }
+    // Their bare descriptive adjectives and generic nouns are prose now —
+    // a merchant's honest listing must never trip the gate on them.
+    const singleWords = new Set(
+      CLAIM_TERMS.filter((term) => term.words.length === 1).map(
+        (term) => term.words[0]!,
+      ),
+    );
+    for (const word of [
+      "smooth",
+      "warm",
+      "sturdy",
+      "durable",
+      "solid",
+      "substantial",
+      "comfortable",
+      "lightweight",
+      "heavy",
+      "thick",
+      "matte",
+      "weight",
+      "count",
+      "cup",
+      "red",
+      "blue",
+      "black",
+      "eco",
+      "sustainable",
+      "absorbent",
+      "waterproof",
+    ]) {
+      expect(singleWords.has(word)).toBe(false);
+    }
   });
 });
 
@@ -153,12 +194,15 @@ describe("thin notes × four tones — grounded copy ships, invented claims neve
   });
 
   test("tone-flavoured invented claims are rejected in every tone", () => {
+    // Carriers from the four kept families only: the 2026-11-25 narrowing
+    // deleted the physical/performance vocabulary ("substantial weight",
+    // "sturdy", "never chips" are prose now).
     const offenders: Record<string, string> = {
-      confident:
-        "Its substantial weight and balanced feel make it a quietly assured choice.",
-      friendly: "It's sturdy, it will last for years, and cleanup is simple.",
-      technical: "The 100 mm rim and thick walls suit precise pouring.",
-      playful: "Unbreakable? Nearly — this little tank never chips!",
+      confident: "It holds 500 ml for the biggest pour of the day.",
+      friendly:
+        "It's the best-selling porcelain mug, loved by thousands of happy customers.",
+      technical: "The 100 mm rim and BPA-free glaze suit precise pouring.",
+      playful: "Award-winning and trusted by thousands of ceramic lovers!",
     };
     for (const lead of Object.values(offenders)) {
       const parsed = parseCopy(
@@ -169,9 +213,11 @@ describe("thin notes × four tones — grounded copy ships, invented claims neve
       const violations = findUnsupportedClaims(parsed.copy, thinArgs);
       expect(violations.length).toBeGreaterThan(0);
       const families = new Set(violations.map((hit) => hit.family));
-      expect(families.has("physical") || families.has("performance")).toBe(
-        true,
-      );
+      expect(
+        ["figures", "materials", "certification", "superlatives"].some(
+          (family) => families.has(family as ClaimFamily),
+        ),
+      ).toBe(true);
     }
   });
 });
@@ -179,27 +225,29 @@ describe("thin notes × four tones — grounded copy ships, invented claims neve
 describe("one fixture per claim family — rejection and retry", () => {
   const cases: { family: ClaimFamily; lead: string; term: string }[] = [
     {
-      // The 2026-11-25 narrowing removed the bare descriptive adjectives
-      // ("substantial", "feel", "balance"), so the physical fixture is an
-      // invented figure now — the capacity the notes never state.
-      family: "physical",
-      lead: "It holds 500 ml for the biggest pour, more than the standard mug.",
+      // figures: the capacity the notes never state (notes say 350 ml).
+      family: "figures",
+      lead: "It holds 500 ml for the biggest pour of the day.",
       term: "ml",
     },
     {
-      family: "performance",
-      lead: "It keeps your drinks hot for hours, shrugs off chips, and will last for years.",
-      term: "keep drink hot",
+      // materials: an invented material on a ceramic mug.
+      family: "materials",
+      lead: "The porcelain body is fired at high temperatures in small batches.",
+      term: "porcelain",
     },
     {
+      // certification: unchanged by the narrowing.
       family: "certification",
       lead: "The glaze is FDA-approved and BPA-free, and the mug is lab tested.",
       term: "fda",
     },
     {
-      family: "environmental",
-      lead: "It is an eco-friendly, sustainable choice — completely recyclable and made without toxic glazes.",
-      term: "eco",
+      // superlatives / invented social proof: the reception the notes never
+      // mention ("best-selling", "loved by thousands").
+      family: "superlatives",
+      lead: "This best-selling mug is loved by thousands of happy customers.",
+      term: "best",
     },
   ];
 
@@ -304,21 +352,25 @@ describe("morphology — a stated fact permits its simple variants, nothing more
     expect(dishwasher?.grounded).toBe(true);
   });
 
-  test("stated 'absorbs' permits copy 'absorbent'", () => {
+  test("stated 'guaranteed' permits copy 'guarantee'", () => {
     const groundingOf = (copyText: string, notes: string): boolean[] =>
       scanClaims(
         { ...cleanCopy, bullets: [copyText] },
         { notes, productName: PRODUCT_NAME },
       )
-        .filter((hit) => hit.term === "absorbent")
+        .filter((hit) => hit.term === "guarantee")
         .map((hit) => hit.grounded);
 
     // Stated in one form, permitted in a derived form.
-    expect(groundingOf("Absorbent stoneware", "absorbs heat")).toEqual([true]);
+    expect(
+      groundingOf("Satisfaction guarantee included", "guaranteed satisfaction"),
+    ).toEqual([true]);
     // The same words with notes that never state them stay rejected.
-    expect(groundingOf("Absorbent stoneware", "a plain mug")).toEqual([false]);
-    // ("sturdy"/'sturdiness' left the claim set with the 2026-11-25 narrowing:
-    // bare descriptive adjectives are prose, not claims.)
+    expect(
+      groundingOf("Satisfaction guarantee included", "a plain mug"),
+    ).toEqual([false]);
+    // ("absorbs"/"absorbent" left the claim set with the 2026-11-25
+    // four-family narrowing: performance claims are prose now.)
   });
 
   test("the product noun and category are always allowed (merchant input)", () => {
@@ -336,15 +388,15 @@ describe("repeated offence — safe failure, no invented copy, no charge", () =>
   test("every attempt offending — retry and last resort alike — ends in the notes-too-thin failure with nothing saved", async () => {
     const run = runWith([
       replyJson({
-        lead: "Its substantial weight and balanced feel make it a pleasure to hold.",
+        lead: "It holds 500 ml for the biggest pour of the day.",
       }),
       replyJson({
-        lead: "It is an eco-friendly, sustainable choice, completely recyclable.",
+        lead: "The porcelain body makes it the best-selling mug in the shop.",
       }),
       // The plain-restatement last resort (2026-11-25) also offends, so the
       // safe failure is the outcome — nothing invented ever ships.
       replyJson({
-        lead: "It keeps your drinks hot for hours and never chips.",
+        lead: "It is FDA-approved and trusted by thousands of happy customers.",
       }),
     ]);
     const outcome = await run.promise;
@@ -435,10 +487,20 @@ describe("spec labels are not claims — honest measurements, capacities, materi
     ]) {
       expect(singleWords.has(label)).toBe(false);
     }
-    // The audit's real vocabulary is untouched — the descriptive adjectives
-    // left with the 2026-11-25 narrowing.
-    expect(singleWords.has("weight")).toBe(true);
-    for (const word of ["feel", "substantial", "sturdy", "balance"]) {
+    // The 2026-11-25 four-family narrowing: the bare adjectives AND the heft
+    // nouns are prose now — the figures family carries the unit words only.
+    expect(singleWords.has("weight")).toBe(false);
+    for (const word of [
+      "feel",
+      "substantial",
+      "sturdy",
+      "balance",
+      "smooth",
+      "warm",
+      "heavy",
+      "count",
+      "cup",
+    ]) {
       expect(singleWords.has(word)).toBe(false);
     }
   });
@@ -549,7 +611,8 @@ describe("spec labels are not claims — honest measurements, capacities, materi
         { ...cleanCopy, bullets },
         { notes, productName: PRODUCT_NAME },
       ).map((hit) => hit.term);
-    // Notes say ceramic — "porcelain" and "matte finish" are invented.
+    // Notes say ceramic — "porcelain" is invented. ("Matte finish" left the
+    // claim set with the four-family narrowing: a finish adjective is prose.)
     expect(
       verdict(
         ["Porcelain body, glazed by hand", ...CLEAN_BULLETS.slice(1)],
@@ -561,7 +624,7 @@ describe("spec labels are not claims — honest measurements, capacities, materi
         ["Matte finish that resists fingerprints", ...CLEAN_BULLETS.slice(1)],
         THIN_NOTES,
       ),
-    ).toContain("matte");
+    ).toEqual([]);
     // The same words with notes that state them ship untouched.
     const stated =
       "ceramic, matte blue glaze, 350 ml, porcelain-white interior, dishwasher safe";
@@ -578,7 +641,7 @@ describe("spec labels are not claims — honest measurements, capacities, materi
       {
         ...cleanCopy,
         bullets: [
-          "Substantial weight and balanced feel, with real sturdiness in the hand",
+          "Substantial weight and balanced feel, holding 500 ml",
           ...CLEAN_BULLETS.slice(1),
         ],
       },
@@ -586,9 +649,10 @@ describe("spec labels are not claims — honest measurements, capacities, materi
     );
     const terms = hits.map((hit) => hit.term);
     // The 2026-11-25 narrowing: the prose words are no longer claims — but
-    // the invented figure ("weight" from notes that state no weight) still is.
-    expect(terms).toContain("weight");
-    for (const term of ["substantial", "balance", "feel", "sturdy"]) {
+    // the invented figure (500 ml, notes say 350) still is, caught by its
+    // unit word's value grounding.
+    expect(terms).toContain("ml");
+    for (const term of ["substantial", "balance", "feel", "sturdy", "weight"]) {
       expect(terms).not.toContain(term);
     }
   });
@@ -654,7 +718,12 @@ describe("owner-reported false negatives — value, negation and colour contradi
     expect(violations.map((hit) => hit.term)).toContain("dishwasher");
   });
 
-  test("defect 3 — affirmative 'waterproof' from notes 'not waterproof' is rejected", () => {
+  test("defect 3 — 'waterproof' left the claim set with the four-family narrowing", () => {
+    // The 2026-11-25 narrowing deleted the performance family outright:
+    // "waterproof" is descriptive prose now, so the contradiction the owner
+    // reported no longer rejects (accepted limitation — an honest performance
+    // word must never trip the gate). The negation machinery itself is still
+    // exercised through the kept certification terms, see defect 2.
     const violations = findUnsupportedClaims(
       copyWith({
         title: "Canvas Tote",
@@ -670,10 +739,15 @@ describe("owner-reported false negatives — value, negation and colour contradi
       }),
       { notes: "cotton canvas tote, not waterproof", productName: "Canvas Tote" },
     );
-    expect(violations.map((hit) => hit.term)).toContain("waterproof");
+    expect(violations.map((hit) => hit.term)).toEqual([]);
   });
 
-  test("defect 4 — 'red glaze' / 'Red mug' from notes 'blue' is rejected (colour contradiction)", () => {
+  test("defect 4 — colours left the claim set with the four-family narrowing", () => {
+    // The 2026-11-25 narrowing deleted the physical family outright: "red"
+    // and "blue" are bare descriptive adjectives, so the colour
+    // contradiction no longer rejects (accepted limitation — an honest
+    // colour word must never trip the gate). Value and negation
+    // contradictions are still caught, see defects 1–2.
     const violations = findUnsupportedClaims(
       copyWith({
         title: "Red Glaze Mug",
@@ -689,7 +763,7 @@ describe("owner-reported false negatives — value, negation and colour contradi
       }),
       { notes: "blue mug, 350 ml, blue glaze", productName: PRODUCT_NAME },
     );
-    expect(violations.map((hit) => hit.term)).toContain("red");
+    expect(violations.map((hit) => hit.term)).toEqual([]);
   });
 
   test("acceptance — '100 mm' vs notes '40 cm' and '5 liter' vs notes '350 ml' are rejected", () => {
@@ -1168,7 +1242,11 @@ describe("round-3 defects — contraction negations both ways, ml↔l normalisat
     noun: string;
   }> = [
     { form: "isn't", claim: "isn't dishwasher safe", noun: "dishwasher" },
-    { form: "aren't", claim: "aren't microwave safe", noun: "microwave" },
+    // ("microwave" left the claim set with the 2026-11-25 four-family
+    // narrowing — performance words are prose — so this form rides the same
+    // dishwasher carrier as the rest of the table; the 16 negator forms are
+    // the point, not the noun.)
+    { form: "aren't", claim: "aren't dishwasher safe", noun: "dishwasher" },
     { form: "wasn't", claim: "wasn't dishwasher safe", noun: "dishwasher" },
     { form: "weren't", claim: "weren't dishwasher safe", noun: "dishwasher" },
     { form: "doesn't", claim: "doesn't survive the dishwasher", noun: "dishwasher" },
@@ -1514,21 +1592,19 @@ describe("round-4 defects — dimension chains, bare counts, colour lexicon, kit
     expect(failures).toEqual([]);
   });
 
-  test("K01/K04/K06 — a colour or finish the notes never name is rejected in every tone and field", () => {
+  test("K01/K04/K06 — colours and finishes left the claim set with the four-family narrowing", () => {
+    // The 2026-11-25 narrowing deleted the physical family outright: "forest
+    // green" from "sage green" notes, "black" from "white", "glossy" from
+    // "matte" — all bare descriptive adjectives now, accepted prose. An
+    // honest colour word must never trip the gate; invented figures and
+    // materials still police the substance of a claim.
     const failures: string[] = [];
     failures.push(
-      ...gridFailures("sage green stoneware mug", "forest green", "reject", "forest"),
+      ...gridFailures("sage green stoneware mug", "forest green", "accept"),
     );
+    failures.push(...gridFailures("white stoneware mug", "black", "accept"));
     failures.push(
-      ...gridFailures("white stoneware mug", "black", "reject", "black"),
-    );
-    failures.push(
-      ...gridFailures(
-        "matte black stoneware mug",
-        "glossy black",
-        "reject",
-        "glossy",
-      ),
+      ...gridFailures("matte black stoneware mug", "glossy black", "accept"),
     );
     expect(failures).toEqual([]);
   });
@@ -2113,9 +2189,12 @@ describe("round-6 defects — the five shipping claims, `not rated for`, and the
   const MUG = "blue ceramic mug, 350 ml, dishwasher safe, glazed finish";
 
   test("B05/B09/B10 and the disclosed `not rated for` reject — vocabulary, not sentences", () => {
-    // "keep … off" joins "keep … out of" as a frame.
-    expect(violations("Keep this kettle off induction hobs", KETTLE)).toContain(
-      "induction",
+    // "keep … off" joins "keep … out of" as a frame. (The original carrier
+    // "induction" left the claim set with the 2026-11-25 four-family
+    // narrowing — performance words are prose — so the frame rides the kept
+    // dishwasher term now.)
+    expect(violations("Keep this board off the dishwasher", BOARD)).toContain(
+      "dishwasher",
     );
     // "rather than" joins "instead of".
     expect(
@@ -2138,11 +2217,11 @@ describe("round-6 defects — the five shipping claims, `not rated for`, and the
   });
 
   test("D01/D06 reject on the ungrounded frame object — comparative and positioning", () => {
-    // Round 9 made "warm" a claim word, so this copy now also owes the notes a
-    // "warm" grounding — the frame hit joins it instead of replacing it.
+    // The 2026-11-25 narrowing removed the "warm" claim word (performance is
+    // prose now), so only the frame hit remains.
     expect(
       violations("Ceramic keeps drinks warm longer than thinner materials", MUG),
-    ).toEqual(["warm", "comparative: thinner materials"]);
+    ).toEqual(["comparative: thinner materials"]);
     expect(
       violations(
         "Quietly confident design suits both home and office settings",
@@ -2485,17 +2564,15 @@ describe("round-8 defect — the comparator had to ATTACH to the object, not mer
   });
 });
 
-describe("round-9 defects — the ungrounded-adjective allowlist (2026-11-18)", () => {
+describe("round-9 words — the ungrounded-adjective allowlist, narrowed away (2026-11-18 → 2026-11-25)", () => {
   /**
-   * The round-9 brief (launch-kit/brief-fact-check-round9-2026-11-18): "warm",
-   * "cool", "non slip", "lightweight", "comfortable" and "easy to clean" were
-   * absent from CLAIM_TERMS, so no term ever fired on them — on notes
-   * describing an unrelated bamboo board, "Keeps drinks warm", "Holds warmth
-   * for hours" and "Non slip" shipped while "keeps drinks hot" and
-   * "insulated" rejected. They are claim words now, grounded like every other
-   * term; the colour sense of "cool" and "warm" keeps working through word
-   * grounding. ("comfortable"/"comfort" left the claim set again with the
-   * 2026-11-25 narrowing — see the regression describe below.)
+   * The round-9 brief (launch-kit/brief-fact-check-round9-2026-11-18) made
+   * "warm", "cool", "non slip", "lightweight", "comfortable" and "easy to
+   * clean" claim words. The 2026-11-25 four-family narrowing then deleted the
+   * performance and physical families outright: these words are bare
+   * descriptive adjectives, ordinary prose that must never trip the gate —
+   * grounded or not. (The regression describe below pins how the gate still
+   * catches the four approved families on the same inputs.)
    */
   function leadCopy(lead: string): CopyBlocks {
     let description = lead;
@@ -2525,18 +2602,18 @@ describe("round-9 defects — the ungrounded-adjective allowlist (2026-11-18)", 
 
   const BOARD = "bamboo chopping board, 38 x 28 x 2 cm, dishwasher safe";
 
-  test("the allowlist rejects — no comparison, no contradiction, just ungrounded", () => {
-    expect(violations("Keeps drinks warm", BOARD)).toEqual(["warm"]);
-    expect(violations("Keeps food warm", BOARD)).toEqual(["warm"]);
-    expect(violations("Warm to the touch", BOARD)).toEqual(["warm"]);
-    expect(violations("Holds warmth for hours", BOARD)).toEqual(["warmth"]);
-    expect(violations("Keeps drinks cool", BOARD)).toEqual(["cool"]);
-    expect(violations("Non slip", BOARD)).toEqual(["slip"]);
-    expect(violations("Anti slip base", BOARD)).toEqual(["slip"]);
-    expect(violations("Lightweight", BOARD)).toEqual(["lightweight"]);
-    expect(violations("Easy to clean", BOARD)).toEqual(["easy clean"]);
-    // ("Comfortable"/"All-day comfort" left the claim set with the
-    // 2026-11-25 narrowing — bare descriptive prose, part of the regression.)
+  test("the allowlist words are prose now — never a rejection, grounded or not", () => {
+    // The 2026-11-25 four-family narrowing deleted the performance and
+    // physical families outright: ordinary descriptive prose is accepted.
+    expect(violations("Keeps drinks warm", BOARD)).toEqual([]);
+    expect(violations("Keeps food warm", BOARD)).toEqual([]);
+    expect(violations("Warm to the touch", BOARD)).toEqual([]);
+    expect(violations("Holds warmth for hours", BOARD)).toEqual([]);
+    expect(violations("Keeps drinks cool", BOARD)).toEqual([]);
+    expect(violations("Non slip", BOARD)).toEqual([]);
+    expect(violations("Anti slip base", BOARD)).toEqual([]);
+    expect(violations("Lightweight", BOARD)).toEqual([]);
+    expect(violations("Easy to clean", BOARD)).toEqual([]);
   });
 
   test("the colour sense of cool and warm is not a claim", () => {
@@ -2547,9 +2624,10 @@ describe("round-9 defects — the ungrounded-adjective allowlist (2026-11-18)", 
     expect(
       violations("Warm white stoneware mug", "warm white stoneware mug"),
     ).toEqual([]);
-    // A modifier the notes never state is the invention it always was.
+    // A modifier the notes never state is prose now too — "cool" left the
+    // claim set with the 2026-11-25 narrowing (bare descriptive adjectives).
     expect(violations("Cool grey stoneware mug", "grey stoneware mug")).toEqual(
-      ["cool"],
+      [],
     );
   });
 
@@ -2698,14 +2776,16 @@ describe("fact-check regression 2026-11-25 — the three preview inputs produce 
   }
 
   test("the last-resort plain restatement ships when kept terms still trip", async () => {
-    // "warm" and "weight" remain claim words after the narrowing; the walnut
-    // notes state neither. The first two attempts trip them, and the last
-    // resort — instructed to restate the notes with no adjective the notes
-    // do not contain — ships on the third call.
+    // "ceramic" (an invented material) and the invented social proof
+    // ("best-selling", "trusted by", "thousands") remain claim words after
+    // the four-family narrowing, and the walnut notes state none of them.
+    // The first two attempts trip them, and the last resort — instructed to
+    // restate the notes with no adjective the notes do not contain — ships
+    // on the third call.
     const input = REGRESSION_INPUTS[2]!;
     const tripping = {
       ...input.reply,
-      lead: "It keeps drinks warm for hours, and the weight feels right in the hand.",
+      lead: "This best-selling ceramic board is trusted by thousands of happy customers.",
     };
     const run = runInput(
       [
@@ -2722,14 +2802,14 @@ describe("fact-check regression 2026-11-25 — the three preview inputs produce 
     expect(run.calls[2]).toContain("final attempt");
     expect(run.calls[2]).toContain("no adjective");
     expect(run.saved).toHaveLength(1);
-    expect(JSON.stringify(run.saved[0])).not.toContain("keeps drinks warm");
+    expect(JSON.stringify(run.saved[0])).not.toContain("best-selling");
   });
 
   test("the safe failure arrives only after the last resort also fails", async () => {
     const input = REGRESSION_INPUTS[2]!;
     const tripping = {
       ...input.reply,
-      lead: "It keeps drinks warm for hours.",
+      lead: "This best-selling ceramic board is trusted by thousands.",
     };
     const run = runInput(
       [

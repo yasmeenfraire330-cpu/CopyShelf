@@ -11,9 +11,9 @@ import type { CopyBlocks } from "~/lib/tones";
  * 1. `parseCopy` — the format gate (strict JSON shape, 5 bullets, description
  *    word count, title/meta length).
  * 2. `findUnsupportedClaims` — the post-generation fact check (F1): a reply is
- *    also rejected when its copy asserts a claim from one of four families
- *    (physical / performance / certification / environmental) that the
- *    merchant's notes do not support.
+ *    also rejected when its copy asserts a claim from one of the four
+ *    owner-approved families (figures / materials / certification /
+ *    superlatives) that the merchant's notes do not support.
  * 3. `runGenerationAttempts` — the retry loop that ties both gates together
  *    and never returns failing copy: one retry, then a last-resort attempt
  *    instructed to restate the notes plainly, and only then the safe failure.
@@ -33,6 +33,14 @@ import type { CopyBlocks } from "~/lib/tones";
  */
 export const DESCRIPTION_MIN_WORDS = 60;
 export const DESCRIPTION_MAX_WORDS = 150;
+/**
+ * The plain-restatement last resort is allowed a lower floor (2026-11-25,
+ * owner-approved narrowing spec): an honest restatement of thin notes runs
+ * ~52 words — below the normal path's 60 — so the final attempt may ship at
+ * 40 words. It still refuses a stub, still caps at DESCRIPTION_MAX_WORDS, and
+ * still runs the same four-family fact check. The normal path keeps 60.
+ */
+export const DESCRIPTION_MIN_WORDS_LAST_RESORT = 40;
 export const TITLE_MAX = 60;
 export const META_MAX = 155;
 export const MAX_ATTEMPTS = 2; // one initial call plus one retry
@@ -98,8 +106,18 @@ export type ParsedCopy =
   | { ok: true; copy: CopyBlocks }
   | { ok: false; problem: string };
 
+/** Options for `parseCopy` — the last resort lowers the description floor. */
+export type ParseCopyOptions = { minDescriptionWords?: number };
+
 /** The format gate: strict shape, lengths and word counts, or a specific problem. */
-export function parseCopy(raw: string): ParsedCopy {
+export function parseCopy(
+  raw: string,
+  options: ParseCopyOptions = {},
+): ParsedCopy {
+  // The normal path enforces DESCRIPTION_MIN_WORDS; the plain-restatement
+  // last resort passes the lower DESCRIPTION_MIN_WORDS_LAST_RESORT so an
+  // honest ~52-word restatement of thin notes can ship (2026-11-25).
+  const minWords = options.minDescriptionWords ?? DESCRIPTION_MIN_WORDS;
   const data = extractJson(raw);
   if (!data || typeof data !== "object") {
     return { ok: false, problem: "reply was not a JSON object" };
@@ -131,7 +149,7 @@ export function parseCopy(raw: string): ParsedCopy {
     .join("\n\n");
 
   const words = wordCount(description);
-  if (words < DESCRIPTION_MIN_WORDS || words > DESCRIPTION_MAX_WORDS) {
+  if (words < minWords || words > DESCRIPTION_MAX_WORDS) {
     return { ok: false, problem: `description was ${String(words)} words` };
   }
 
@@ -151,268 +169,159 @@ export function parseCopy(raw: string): ParsedCopy {
 // ---------------------------------------------------------------------------
 
 export type ClaimFamily =
-  | "physical"
-  | "performance"
+  | "figures"
+  | "materials"
   | "certification"
-  | "environmental";
+  | "superlatives";
 
 /**
- * Words whose appearance in generated copy is a product claim. A claim word is
- * only allowed when the merchant stated it (or a simple morphological variant:
- * notes saying "dishwasher safe" permit copy saying "dishwasher-safe"; "stated
- * absorbs" permits "absorbent"). The product noun itself is always allowed —
- * it is merchant input, not something the model invented.
+ * Words whose appearance in generated copy is a product claim — narrowed to
+ * exactly the four owner-approved families (2026-11-25, the fact-check
+ * regression reviews/factcheck-regression-2026-11-25.md):
  *
- * Deliberately NOT here (known limitation, reported in the PR): a
- * plausible-but-wrong claim phrased in words this list never uses — e.g. a
- * different material noun ("porcelain" when the notes say "ceramic") or an
- * invented bare number without a unit word. This check catches the listed
- * claim vocabulary, not arbitrary falsehoods.
+ * - figures — numbers, measurements, dimensions, capacities, weights and
+ *   percentages (spelled-out numbers included) that do not appear in the
+ *   notes, enforced through the unit words below as value+unit pairs and
+ *   ordered dimension chains;
+ * - materials — specific material/substance names (walnut, ceramic,
+ *   stoneware, stainless steel, leather, beeswax, bamboo, …) not stated in
+ *   the notes;
+ * - certification — the original family (fda, bpa, food safe, organic, …),
+ *   unchanged in behaviour by the narrowing;
+ * - superlatives / invented social proof — best, award-winning, "customers
+ *   love", "thousands sold", star ratings, "trusted by", invented
+ *   testimonials.
  *
- * 2026-11-18 additions on top of word presence: unit terms are additionally
- * grounded as value+unit pairs (`extractMeasurements` — "500 ml" does not
- * ground from notes "350 ml"), colours joined the physical list, and a term
- * the notes only mention negated ("not dishwasher safe") cannot ground an
- * affirmative copy occurrence (`negatedPositions`). Round 2 (2026-11-18)
- * closed the three escapes the owner's reproduction found: attached units
- * ("500ml" — tokenization now splits digit↔letter boundaries), numbers written
- * as words ("five ml", "five hundred ml" — composed into the same value+unit
- * pairs), and one-directional negation (affirmative notes now also reject a
- * copy occurrence that sits wholly inside a negation window). Round 3
- * (2026-11-18) closed what the manager's 220-case probe caught next: the six
- * missed contraction negators in both directions ("isn't dishwasher safe"
- * from affirmative notes rejects; notes "not dishwasher safe" + copy "isn't
- * dishwasher safe" ships — polarity is compared, straight ' and curly ’
- * alike), and millilitre↔litre normalisation ("0.5 l capacity" from notes
- * "350 ml" rejects; the same amount in either spelling grounds). Round 4
- * (2026-11-18, owner decision) closed the four silent wrong-claim paths the
- * expanded audit found: dimension chains ("40 x 20 x 10 cm" from notes "30 x
- * 20 x 10 cm" rejects — every figure, in order), bare product counts ("set
- * of 6" from notes "set of 4" rejects), the partial colour lexicon ("forest
- * green" from notes "sage green" rejects) and the missing kitchen units
- * ("two and a half cups" from notes "350 ml" rejects). The same round turned
- * refused conversions into arithmetic comparisons: every amount normalises to
- * a canonical base (ml/g/mm) and equivalent spellings compare numerically
- * within a tight tolerance ("1 kg" grounds "1000 grams", "12 oz" grounds
- * "340 grams", "1/2 inch" grounds "0.5 inch", "half a liter" grounds
- * "0.5 liter"), while invented values still reject ("350 ml" → "0.5 liter").
- * All still denylist-shaped heuristics, not fact verification: a plausible-
- * but-wrong claim phrased in words this vocabulary never uses (a material
- * noun like "porcelain" when the notes say "ceramic" IS caught — porcelain is
- * a term — but a spec word outside the lexicon, e.g. "rattan" from notes
- * "bamboo", still passes), word numerals beyond the parser's zero-to-thousand
- * integer vocabulary ("a million") are not read, and "quarter"/"third" word
- * fractions are deliberately unparsed (they miscompose after a numeral; the
- * digit-fraction and glyph forms cover them). Round 9 (2026-11-18) closed the
- * family the owner originally reported: an adjective allowlist that shipped
- * ungrounded. "warm", "warmth", "cool", "slip", "lightweight", "comfortable"
- * and "easy … clean" were simply absent from this list, so no term ever fired
- * on them — "keeps drinks warm" reached a listing whose notes never mention
- * temperature while "keeps drinks hot" rejected. They are claim words now,
- * grounded like every other term; "warm" and "cool" keep their colour-modifier
- * sense working through the same word grounding ("cool grey" ships when the
- * notes say "cool grey").
+ * The former physical, performance and environmental families are DELETED
+ * outright, their bare descriptive adjectives and generic nouns included
+ * ("smooth", "warm", "sturdy", "durable", "solid", "substantial",
+ * "comfortable", "lightweight", "easy … clean", "cup", "count", the colours
+ * and finishes): a merchant's honest prose must never trip the gate, so a
+ * word is no longer a claim just because the copy says it where the notes do
+ * not. What remains caught is a claim about the product's substance — a
+ * figure, a material, a certification — or its invented reception.
+ *
+ * A claim word is only allowed when the merchant stated it (or a simple
+ * morphological variant: notes saying "dishwasher safe" permit copy saying
+ * "dishwasher-safe"). The product noun itself is always allowed — it is
+ * merchant input, not something the model invented.
+ *
+ * Deliberately NOT here (known limitation): a plausible-but-wrong claim
+ * phrased in words this list never uses ("rattan" from notes "bamboo"), an
+ * invented bare number without a unit word, and "#1" (it normalises to a bare
+ * digit, which cannot be a term without firing on every figure in the copy —
+ * the phrase form is covered by the "number one" term).
+ *
+ * Mechanics that still apply (2026-11-18 rounds, carried over): unit terms are
+ * additionally grounded as value+unit pairs (`extractMeasurements` — "500 ml"
+ * does not ground from notes "350 ml", an honest conversion grounds, an
+ * invented or reordered dimension chain rejects); attached units ("500ml")
+ * and word numerals ("five hundred ml") compose into the same value+unit
+ * grounding; negation is bidirectional — a term the notes only mention
+ * negated cannot ground an affirmative copy occurrence, and a term the notes
+ * state affirmatively cannot ground a negated one (`negatedPositions`); and
+ * the comparative/positioning frames below stay independent of this
+ * vocabulary. All remain denylist-shaped heuristics, not fact verification.
  */
 export const CLAIM_TERMS: ReadonlyArray<{
   family: ClaimFamily;
   words: readonly string[];
 }> = [
-  // physical — weight and heft (the weigh/weight family grounds them) and the
-  // unit words below. 2026-11-25 narrowing (the fact-check regression,
-  // reviews/factcheck-regression-2026-11-25.md): the bare descriptive
-  // adjectives and generic nouns this list had grown to include —
-  // "substantial", "feel", "solid", "sturdy", "durable", "durability",
-  // "balance", "comfortable", "comfort", and the kitchen noun "cup" — are
-  // prose, not claims, and a model writing ordinary e-commerce language
-  // tripped the gate on almost every product (three realistic listings
-  // returned no copy at all on the release preview). They are out of the
-  // claim set; the owner's families remain — figures and dimensions,
-  // materials, certifications, superlatives and invented social proof — and
-  // the plain-restatement last resort in `runGenerationAttempts` covers copy
-  // that still trips what is left ("weight", "warm", "ceramic", …).
-  //
-  // The bare spec labels ("dimension", "size", "measure", "capacity",
-  // "material", "finish") are deliberately NOT terms (2026-11-17 review): they
-  // are labels, not claims, and word-by-word grounding rejected honest copy
-  // that states only the value ("350 ml capacity" from notes "350 ml"). What
-  // those labels assert is enforced by the vocabulary that fills them — unit
-  // words, material nouns and finish adjectives below — so an invented
-  // "5 liter capacity", "porcelain" or "matte finish" is still caught while a
-  // bare "premium material" puffery stays outside this check's reach (known
-  // limitation, see the module comment).
-  { family: "physical", words: ["weight"] },
-  { family: "physical", words: ["heavy"] },
-  { family: "physical", words: ["hefty"] },
-  { family: "physical", words: ["heft"] },
-  { family: "physical", words: ["thick"] },
-  { family: "physical", words: ["thin"] },
-  { family: "physical", words: ["matte"] },
-  { family: "physical", words: ["glossy"] },
-  { family: "physical", words: ["smooth"] },
-  { family: "physical", words: ["textured"] },
-  // Round 9 (2026-11-18): "lightweight" joined as the heft family's other
-  // pole. The comfort family ("comfortable"/"comfort") left with the
-  // 2026-11-25 narrowing — bare prose, and it tripped every soft-goods
-  // listing. The irregular group below still bridges the weigh family for
-  // grounding ("weighs 400 g" grounds the copy claim word "weight").
-  { family: "physical", words: ["lightweight"] },
-  // A stated dimension is only honest if the notes carry the unit (e.g. "350 ml").
-  { family: "physical", words: ["ml"] },
-  { family: "physical", words: ["oz"] },
-  { family: "physical", words: ["ounce"] },
-  { family: "physical", words: ["liter"] },
-  { family: "physical", words: ["litre"] },
+  // ── figures — numbers, measurements, dimensions, capacities, weights and
+  // percentages the notes do not state. The unit words are the family's
+  // vocabulary: when the copy asserts an amount with one of them, value+unit
+  // grounding (`extractMeasurements`) and the ordered dimension-chain check
+  // compare every figure against the notes, so "60 cm" from notes "45 x 30
+  // cm" rejects while the notes' own figures — in any equivalent spelling —
+  // ship. The bare spec labels ("dimension", "size", "measure", "capacity",
+  // "material", "finish") are deliberately NOT terms (2026-11-17 review):
+  // they are labels, not claims, and word-by-word grounding rejected honest
+  // copy that states only the value ("350 ml capacity" from notes "350 ml").
+  // What those labels assert is enforced by the vocabulary that fills them,
+  // so an invented "5 liter capacity" is still caught, while bare counts
+  // ("set of 6") and the heft adjectives that used to sit here are prose,
+  // not claims (2026-11-25 narrowing) — as is a bare "premium material"
+  // puffery (known limitation, see the module comment).
+  { family: "figures", words: ["ml"] },
+  { family: "figures", words: ["oz"] },
+  { family: "figures", words: ["ounce"] },
+  { family: "figures", words: ["liter"] },
+  { family: "figures", words: ["litre"] },
   // Bare "l" (round 3): copy "0.5 l capacity" carries no "ml"/"liter" token,
   // so without this term the converted-volume invention never even fired.
-  { family: "physical", words: ["l"] },
-  { family: "physical", words: ["cm"] },
-  { family: "physical", words: ["mm"] },
-  { family: "physical", words: ["inch"] },
-  { family: "physical", words: ["gram"] },
-  { family: "physical", words: ["kg"] },
-  { family: "physical", words: ["lb"] },
-  { family: "physical", words: ["lbs"] },
-  // Common material nouns — an invented material is exactly the audit's harm.
-  { family: "physical", words: ["ceramic"] },
-  { family: "physical", words: ["stoneware"] },
-  { family: "physical", words: ["porcelain"] },
-  { family: "physical", words: ["glass"] },
-  { family: "physical", words: ["steel"] },
-  { family: "physical", words: ["stainless"] },
-  { family: "physical", words: ["aluminum"] },
-  { family: "physical", words: ["bamboo"] },
-  { family: "physical", words: ["silicone"] },
-  { family: "physical", words: ["plastic"] },
-  { family: "physical", words: ["metal"] },
-  { family: "physical", words: ["copper"] },
-  { family: "physical", words: ["wood"] },
-  { family: "physical", words: ["leather"] },
-  { family: "physical", words: ["cotton"] },
-  { family: "physical", words: ["linen"] },
-  { family: "physical", words: ["wool"] },
-  // Colours — an invented or contradictory colour ("red glaze" from notes
-  // "blue glaze", 2026-11-18) used to ship because no colour term existed.
-  // Same grounding rule as the material nouns above. The lexicon is small and
-  // deliberate: exact colour words only, no synonyms ("golden", "scarlet",
-  // "bluish" stay outside this check's reach — known limitation).
-  { family: "physical", words: ["red"] },
-  { family: "physical", words: ["orange"] },
-  { family: "physical", words: ["yellow"] },
-  { family: "physical", words: ["green"] },
-  { family: "physical", words: ["blue"] },
-  { family: "physical", words: ["purple"] },
-  { family: "physical", words: ["pink"] },
-  { family: "physical", words: ["brown"] },
-  { family: "physical", words: ["black"] },
-  { family: "physical", words: ["white"] },
-  { family: "physical", words: ["grey"] },
-  { family: "physical", words: ["gray"] },
-  { family: "physical", words: ["gold"] },
-  { family: "physical", words: ["silver"] },
-  { family: "physical", words: ["beige"] },
-  { family: "physical", words: ["navy"] },
-  { family: "physical", words: ["teal"] },
-  { family: "physical", words: ["turquoise"] },
-  { family: "physical", words: ["burgundy"] },
-  { family: "physical", words: ["cream"] },
-  { family: "physical", words: ["ivory"] },
-  { family: "physical", words: ["charcoal"] },
-  // Round 4 (2026-11-18): common colour modifiers. "forest green" from notes
-  // "sage green" shipped because "forest" was no term at all (audit K01 — the
-  // lexicon was partial, so any colour outside it passed). These are grounded
-  // word-by-word like every colour: a *shorter* colour the notes contain still
-  // ships ("green" from notes "sage green"), an unnamed one does not.
-  { family: "physical", words: ["forest"] },
-  { family: "physical", words: ["sage"] },
-  { family: "physical", words: ["olive"] },
-  { family: "physical", words: ["slate"] },
-  { family: "physical", words: ["dusty"] },
-  { family: "physical", words: ["muted"] },
-  { family: "physical", words: ["pastel"] },
-  { family: "physical", words: ["neon"] },
-  { family: "physical", words: ["metallic"] },
-  // Round 4 (2026-11-18): the kitchen/liquid units the vocabulary lacked.
-  // The matte/glossy finishes above double as the finish modifiers of the
-  // colour vocabulary ("glossy black" from notes "matte black" rejects).
-  // 2026-11-25 narrowing: "cup" is out — as a term it fired on prose ("your
-  // morning cup") and tripped every mug listing. An invented cup amount is
-  // now outside this check's reach like any other out-of-vocabulary unit
-  // ("rattan" from notes "bamboo"); the remaining unit words still cover
-  // their own values.
-  { family: "physical", words: ["tablespoon"] },
-  { family: "physical", words: ["tbsp"] },
-  { family: "physical", words: ["teaspoon"] },
-  { family: "physical", words: ["tsp"] },
-  { family: "physical", words: ["pint"] },
-  { family: "physical", words: ["pt"] },
-  { family: "physical", words: ["quart"] },
-  { family: "physical", words: ["qt"] },
-  { family: "physical", words: ["gallon"] },
-  { family: "physical", words: ["gal"] },
-  { family: "physical", words: ["fl"] },
-  { family: "physical", words: ["fluid", "ounce"] },
-  { family: "physical", words: ["fl", "oz"] },
-  { family: "physical", words: ["g"] },
+  { family: "figures", words: ["l"] },
+  { family: "figures", words: ["cm"] },
+  { family: "figures", words: ["mm"] },
+  { family: "figures", words: ["inch"] },
+  { family: "figures", words: ["gram"] },
+  { family: "figures", words: ["kg"] },
+  { family: "figures", words: ["lb"] },
+  { family: "figures", words: ["lbs"] },
+  { family: "figures", words: ["g"] },
+  { family: "figures", words: ["tablespoon"] },
+  { family: "figures", words: ["tbsp"] },
+  { family: "figures", words: ["teaspoon"] },
+  { family: "figures", words: ["tsp"] },
+  { family: "figures", words: ["pint"] },
+  { family: "figures", words: ["pt"] },
+  { family: "figures", words: ["quart"] },
+  { family: "figures", words: ["qt"] },
+  { family: "figures", words: ["gallon"] },
+  { family: "figures", words: ["gal"] },
+  { family: "figures", words: ["fl"] },
+  { family: "figures", words: ["fluid", "ounce"] },
+  { family: "figures", words: ["fl", "oz"] },
+  // Percentages: an invented "20 percent cotton" is a figures claim too.
+  { family: "figures", words: ["percent"] },
+  // ── materials — specific material/substance names not stated in the notes.
+  // Word grounding applies: notes "walnut" permit copy "walnut"; an invented
+  // "ceramic" on a walnut board rejects. (The colour and finish lexicons that
+  // used to follow the nouns are gone with the physical family — a colour
+  // word is a bare descriptive adjective, and honest prose must never trip
+  // the gate on it, 2026-11-25.)
+  { family: "materials", words: ["ceramic"] },
+  { family: "materials", words: ["stoneware"] },
+  { family: "materials", words: ["porcelain"] },
+  { family: "materials", words: ["clay"] },
+  { family: "materials", words: ["glass"] },
+  { family: "materials", words: ["steel"] },
+  { family: "materials", words: ["stainless"] },
+  { family: "materials", words: ["aluminum"] },
+  { family: "materials", words: ["bamboo"] },
+  { family: "materials", words: ["silicone"] },
+  { family: "materials", words: ["plastic"] },
+  { family: "materials", words: ["metal"] },
+  { family: "materials", words: ["copper"] },
+  { family: "materials", words: ["brass"] },
+  { family: "materials", words: ["bronze"] },
+  { family: "materials", words: ["wood"] },
+  { family: "materials", words: ["walnut"] },
+  { family: "materials", words: ["oak"] },
+  { family: "materials", words: ["maple"] },
+  { family: "materials", words: ["beech"] },
+  { family: "materials", words: ["birch"] },
+  { family: "materials", words: ["pine"] },
+  { family: "materials", words: ["cedar"] },
+  { family: "materials", words: ["teak"] },
+  { family: "materials", words: ["cork"] },
+  { family: "materials", words: ["rattan"] },
+  { family: "materials", words: ["wicker"] },
+  { family: "materials", words: ["leather"] },
+  { family: "materials", words: ["suede"] },
+  { family: "materials", words: ["cotton"] },
+  { family: "materials", words: ["linen"] },
+  { family: "materials", words: ["wool"] },
+  { family: "materials", words: ["canvas"] },
+  { family: "materials", words: ["denim"] },
+  { family: "materials", words: ["polyester"] },
+  { family: "materials", words: ["nylon"] },
+  { family: "materials", words: ["beeswax"] },
+  { family: "materials", words: ["mineral", "oil"] },
+  { family: "materials", words: ["granite"] },
+  { family: "materials", words: ["marble"] },
+  { family: "materials", words: ["terracotta"] },
 
-  // performance — absorbs, insulates, lasts, never chips, keeps drinks hot for
-  // hours, withstands, machine-washable claims beyond what was stated.
-  { family: "performance", words: ["absorb"] },
-  { family: "performance", words: ["absorbent"] },
-  { family: "performance", words: ["absorbency"] },
-  { family: "performance", words: ["insulate"] },
-  { family: "performance", words: ["insulation"] },
-  { family: "performance", words: ["retain", "heat"] },
-  { family: "performance", words: ["heat", "retention"] },
-  { family: "performance", words: ["hold", "temperature"] },
-  { family: "performance", words: ["keep", "drink", "hot"] },
-  { family: "performance", words: ["keep", "drink", "cold"] },
-  { family: "performance", words: ["stay", "hot"] },
-  { family: "performance", words: ["stay", "cold"] },
-  { family: "performance", words: ["withstand"] },
-  { family: "performance", words: ["chip"] },
-  { family: "performance", words: ["resistant"] },
-  { family: "performance", words: ["warp"] },
-  { family: "performance", words: ["crack"] },
-  { family: "performance", words: ["fade"] },
-  { family: "performance", words: ["rust"] },
-  { family: "performance", words: ["tarnish"] },
-  { family: "performance", words: ["leak"] },
-  { family: "performance", words: ["leakproof"] },
-  { family: "performance", words: ["waterproof"] },
-  { family: "performance", words: ["shatterproof"] },
-  { family: "performance", words: ["washable"] },
-  { family: "performance", words: ["last"] },
-  { family: "performance", words: ["lifetime"] },
-  { family: "performance", words: ["oven"] },
-  { family: "performance", words: ["freezer"] },
-  { family: "performance", words: ["microwave"] },
-  { family: "performance", words: ["induction"] },
-  // Round 9 (2026-11-18): the ungrounded-adjective allowlist. "warm", "cool",
-  // "slip" and "easy … clean" shipped on copy whose notes never mentioned them
-  // — the owner's original live complaint ("keeps drinks warm" reaching a
-  // listing whose notes say nothing about temperature, while "keeps drinks
-  // hot" correctly rejected). They join the claim vocabulary and require
-  // grounding like every term. "warmth" is its own term: shallow stemming
-  // never connects it to "warm" (the irregular group below carries the
-  // grounding bridge). "slip" is the bare claim word so "non slip",
-  // "non-slip", "anti slip" and "slip-resistant" all fire — and the phrase's own
-  // "non" is a negator that marks notes and copy alike, so notes "non slip
-  // base" still ground copy "Non slip base" (the polarity rule compares like
-  // with like). "easy … clean" stays a phrase: bare "easy" is puffery
-  // vocabulary far beyond this claim ("an easy pour"), and bare "clean" would
-  // fire on "wipes clean" and "pours cleanly". "warm" and "cool" double as
-  // colour modifiers ("cool grey", "warm white"): word grounding keeps the
-  // colour path honest — notes "cool grey" ground copy "cool grey" exactly
-  // like the sage/forest modifiers above, while a colour the notes state
-  // without the modifier ("grey" → copy "cool grey") now rejects as the
-  // invented modifier it is.
-  { family: "performance", words: ["warm"] },
-  { family: "performance", words: ["warmth"] },
-  { family: "performance", words: ["cool"] },
-  { family: "performance", words: ["slip"] },
-  { family: "performance", words: ["easy", "clean"] },
-
-  // certification — only if stated.
+  // ── certification — only if stated. Unchanged by the narrowing.
   { family: "certification", words: ["fda"] },
   { family: "certification", words: ["bpa"] },
   { family: "certification", words: ["food", "safe"] },
@@ -430,20 +339,31 @@ export const CLAIM_TERMS: ReadonlyArray<{
   { family: "certification", words: ["guarantee"] },
   { family: "certification", words: ["warranty"] },
 
-  // environmental.
-  { family: "environmental", words: ["eco"] },
-  { family: "environmental", words: ["environmental"] },
-  { family: "environmental", words: ["sustainable"] },
-  { family: "environmental", words: ["sustainability"] },
-  { family: "environmental", words: ["biodegradable"] },
-  { family: "environmental", words: ["compostable"] },
-  { family: "environmental", words: ["recycle"] },
-  { family: "environmental", words: ["recyclable"] },
-  { family: "environmental", words: ["toxic"] },
-  { family: "environmental", words: ["toxin"] },
-  { family: "environmental", words: ["carbon"] },
-  { family: "environmental", words: ["footprint"] },
-  { family: "environmental", words: ["waste"] },
+  // ── superlatives / invented social proof — claims about the product's
+  // reception rather than its substance, the inventions thin notes most often
+  // attract: best-seller framing, awards, star ratings, customer-count
+  // boasting, "trusted by", invented testimonials. Word grounding applies:
+  // notes "won an award" permit copy "an award for design". ("#1" is a known
+  // limitation — it normalises to a bare digit; the phrase form is covered by
+  // the "number one" term. Ordinary counts like "set of 6" are prose and stay
+  // outside this family on purpose — see the figures comment.)
+  { family: "superlatives", words: ["best"] },
+  { family: "superlatives", words: ["bestseller"] },
+  { family: "superlatives", words: ["best", "seller"] },
+  { family: "superlatives", words: ["number", "one"] },
+  { family: "superlatives", words: ["top", "rated"] },
+  { family: "superlatives", words: ["top", "seller"] },
+  { family: "superlatives", words: ["top", "choice"] },
+  { family: "superlatives", words: ["highly", "rated"] },
+  { family: "superlatives", words: ["highest", "quality"] },
+  { family: "superlatives", words: ["award"] },
+  { family: "superlatives", words: ["customers", "love"] },
+  { family: "superlatives", words: ["customer", "love"] },
+  { family: "superlatives", words: ["loved", "by"] },
+  { family: "superlatives", words: ["trusted", "by"] },
+  { family: "superlatives", words: ["thousands"] },
+  { family: "superlatives", words: ["millions"] },
+  { family: "superlatives", words: ["star"] },
 ];
 
 /**
@@ -1917,7 +1837,11 @@ export function scanClaims(copy: CopyBlocks, args: ClaimScanArgs): ClaimHit[] {
     if (!seen.has(key)) {
       seen.add(key);
       hits.push({
-        family: "performance",
+        // The comparative/positioning frames are not claim vocabulary, but
+        // they are invented superiority/placement claims, so they ride with
+        // the superlatives family — the closest of the four approved groups
+        // (2026-11-25 narrowing; they used to report as "performance").
+        family: "superlatives",
         term: `${frame.kind}: ${frame.object}`,
         grounded: false,
       });
@@ -1968,14 +1892,26 @@ export type AttemptOutcome =
 
 const FORMAT_REQUIREMENTS = `Reply again with ONLY the JSON object: exactly 5 bullets, a description of ${String(DESCRIPTION_MIN_WORDS)}-${String(DESCRIPTION_MAX_WORDS)} words, a title of at most ${String(TITLE_MAX)} characters and a meta description of at most ${String(META_MAX)} characters.`;
 
+/**
+ * The last resort's own requirements (2026-11-25): the same shape with the
+ * description floor lowered to DESCRIPTION_MIN_WORDS_LAST_RESORT, so an
+ * honest plain restatement of thin notes (~52 words) can ship. The parse for
+ * this call uses the same lower floor — see `runGenerationAttempts`.
+ */
+const LAST_RESORT_FORMAT_REQUIREMENTS = `Reply again with ONLY the JSON object: exactly 5 bullets, a description of ${String(DESCRIPTION_MIN_WORDS_LAST_RESORT)}-${String(DESCRIPTION_MAX_WORDS)} words, a title of at most ${String(TITLE_MAX)} characters and a meta description of at most ${String(META_MAX)} characters.`;
+
 const FACTS_TOO_THIN_MESSAGE =
   "Your notes don't include enough verified product facts to write honest copy — every attempt added claims your notes don't support. Nothing was generated. Add a few specifics you know are true (what it's made of, its size or capacity, how it's used or cleaned) and try again.";
 
 /**
  * The last-resort instruction (2026-11-25): both normal attempts were
  * rejected, so one final call asks for a plain restatement of the notes —
- * no adjective or claim word the notes do not contain — instead of giving up.
- * Only if this attempt also fails does the merchant see the refusal message.
+ * no adjective or claim word the notes do not contain — instead of giving up,
+ * and it is parsed against the lower last-resort description floor (40 words:
+ * an honest restatement of thin notes runs ~52, spec
+ * factcheck-narrow-spec-2026-11-25). It still runs the same four-family fact
+ * check. Only if this attempt also fails does the merchant see the refusal
+ * message.
  */
 const LAST_RESORT_INSTRUCTION = `This is the final attempt. Your previous replies were rejected by the fact check. Restate ONLY what the merchant's notes literally say: use no adjective and no claim word the notes do not contain, and add no detail, figure, comparison or certification the notes do not state. Write no comparative phrasing ("-er than") and no "suits", "ideal for" or "perfect for" phrasing at all. If the notes are thin, write plainly and generally about the product instead of inventing specifics.`;
 
@@ -2049,10 +1985,12 @@ export async function runGenerationAttempts(args: {
     "[copyshelf] both attempts rejected — trying the plain-restatement last resort",
   );
   const lastReply = await args.call(
-    `${args.baseMessage}\n\n${LAST_RESORT_INSTRUCTION} ${FORMAT_REQUIREMENTS}`,
+    `${args.baseMessage}\n\n${LAST_RESORT_INSTRUCTION} ${LAST_RESORT_FORMAT_REQUIREMENTS}`,
   );
   if (!("error" in lastReply)) {
-    const lastParsed = parseCopy(lastReply.content);
+    const lastParsed = parseCopy(lastReply.content, {
+      minDescriptionWords: DESCRIPTION_MIN_WORDS_LAST_RESORT,
+    });
     if (lastParsed.ok) {
       const unsupported = findUnsupportedClaims(lastParsed.copy, {
         notes: args.rawNotes,

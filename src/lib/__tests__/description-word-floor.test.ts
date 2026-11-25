@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   DESCRIPTION_MAX_WORDS,
   DESCRIPTION_MIN_WORDS,
+  DESCRIPTION_MIN_WORDS_LAST_RESORT,
   parseCopy,
   runGenerationAttempts,
   type ModelReply,
@@ -143,6 +144,73 @@ describe("the description word floor accepts what the model writes", () => {
     if (outcome.ok) {
       expect(outcome.attempts).toBe(1);
       expect(wordCount(outcome.copy.description)).toBe(65);
+    }
+    expect(saved).toHaveLength(1);
+  });
+});
+
+describe("the last-resort floor — a shorter honest restatement ships (2026-11-25 spec)", () => {
+  test("the last resort is allowed a lower floor than the normal path", () => {
+    expect(DESCRIPTION_MIN_WORDS).toBe(60); // normal path unchanged
+    expect(DESCRIPTION_MIN_WORDS_LAST_RESORT).toBe(40);
+  });
+
+  test("a 52-word last-resort description passes the gate", () => {
+    // The regression's honest restatement: ~52 words, below the normal 60.
+    const description = descriptionOf(52);
+    expect(wordCount(description)).toBe(52);
+    const parsed = parseCopy(JSON.stringify(copyWith(description)), {
+      minDescriptionWords: DESCRIPTION_MIN_WORDS_LAST_RESORT,
+    });
+    expect(parsed.ok).toBe(true);
+  });
+
+  test("39 words still fails the last-resort gate", () => {
+    const description = descriptionOf(39);
+    expect(wordCount(description)).toBe(39);
+    const parsed = parseCopy(JSON.stringify(copyWith(description)), {
+      minDescriptionWords: DESCRIPTION_MIN_WORDS_LAST_RESORT,
+    });
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.problem).toBe("description was 39 words");
+    }
+  });
+
+  test("the normal path still refuses a 52-word description", () => {
+    const parsed = parseCopy(JSON.stringify(copyWith(descriptionOf(52))));
+    expect(parsed.ok).toBe(false);
+  });
+
+  test("the last resort runs with the lower floor end-to-end and ships through the fact check", async () => {
+    // Attempts 1–2 come back honestly but 52 words, below the normal 60-word
+    // floor, so the format gate rejects them; the last resort is told 40-150
+    // and its 52-word reply ships — through the same four-family fact check.
+    const saved: CopyBlocks[] = [];
+    const calls: string[] = [];
+    const outcome = await runGenerationAttempts({
+      baseMessage: "BASE",
+      productName: "Walnut Cutting Board",
+      rawNotes:
+        "solid walnut, 45 x 30 cm, 2 cm thick, mineral oil + beeswax, juice groove, reversible, hand wash only, made in Boise",
+      call: async (userMessage) => {
+        calls.push(userMessage);
+        const reply: ModelReply = {
+          content: JSON.stringify(copyWith(descriptionOf(52))),
+        };
+        return reply;
+      },
+      onSave: (copy) => {
+        saved.push(copy);
+      },
+    });
+    expect(calls).toHaveLength(3); // initial, retry, and the last resort
+    expect(calls[2]).toContain("final attempt");
+    expect(calls[2]).toContain("40-150 words");
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) {
+      expect(outcome.attempts).toBe(3);
+      expect(wordCount(outcome.copy.description)).toBe(52);
     }
     expect(saved).toHaveLength(1);
   });
