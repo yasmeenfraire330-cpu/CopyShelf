@@ -11,6 +11,7 @@ import {
 } from "~/lib/accounts/history-server";
 import { TONES, type GenerationInput, type CopyBlocks } from "~/lib/tones";
 import { LivingLogo } from "~/components/LivingLogo";
+import { MobileMenu } from "~/components/MobileMenu";
 
 const PAGE_TITLE = "Saved history — CopyShelf";
 const PAGE_DESCRIPTION = "Your saved CopyShelf generations, ready to copy again.";
@@ -157,11 +158,19 @@ function HistoryPage() {
   return (
     <div className="min-h-dvh bg-white text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur dark:border-white/10 dark:bg-slate-950/80">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-5 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3">
           <a href="/" className="flex items-center gap-2">
             <LivingLogo />
             <span className="text-base font-bold tracking-tight">CopyShelf</span>
           </a>
+          <MobileMenu
+            links={[
+              { label: "How it works", href: "/#how-it-works" },
+              { label: "Who it's for", href: "/#who-its-for" },
+              { label: "Pricing", href: "/#pricing" },
+              { label: "FAQ", href: "/faq" },
+            ]}
+          />
           <AccountMenu compact />
         </div>
       </header>

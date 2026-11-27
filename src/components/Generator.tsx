@@ -123,7 +123,7 @@ function ResultView({
         <p>{copy.metaDescription}</p>
       </OutputCard>
 
-      <p className="text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
+      <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-500">
         Written from the notes you gave us. Always read it before publishing — you know your product
         best, and you're responsible for what your listing claims.
       </p>
@@ -471,7 +471,7 @@ export function Generator() {
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)] lg:items-start">
         <div>
-          <p className="mb-2 text-xs font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
+          <p className="mb-2 text-xs font-semibold tracking-wider text-slate-600 uppercase dark:text-slate-500">
             What you know
           </p>
           <form
@@ -498,7 +498,7 @@ export function Generator() {
 
             <div>
               <label htmlFor="category" className="mb-1.5 block text-sm font-medium text-slate-800 dark:text-slate-200">
-                Category <span className="font-normal text-slate-400">(optional)</span>
+                Category <span className="font-normal text-slate-600">(optional)</span>
               </label>
               <input
                 id="category"
@@ -538,7 +538,7 @@ export function Generator() {
 
             <div>
               <label htmlFor="targetCustomer" className="mb-1.5 block text-sm font-medium text-slate-800 dark:text-slate-200">
-                Target customer <span className="font-normal text-slate-400">(optional)</span>
+                Target customer <span className="font-normal text-slate-600">(optional)</span>
               </label>
               <input
                 id="targetCustomer"
@@ -591,7 +591,7 @@ export function Generator() {
 
             <div>
               <label htmlFor="includeWords" className="mb-1.5 block text-sm font-medium text-slate-800 dark:text-slate-200">
-                Words to include <span className="font-normal text-slate-400">(optional)</span>
+                Words to include <span className="font-normal text-slate-600">(optional)</span>
               </label>
               <input
                 id="includeWords"
@@ -615,7 +615,7 @@ export function Generator() {
           <button
             type="submit"
             disabled={inputsDisabled || status === null}
-            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
           >
             {loading ? (
               <>
@@ -634,7 +634,7 @@ export function Generator() {
               </>
             )}
           </button>
-          <p className="mt-2 text-center text-[11px] text-slate-400 dark:text-slate-500">
+          <p className="mt-2 text-center text-[11px] text-slate-600 dark:text-slate-500">
             Usually takes a few seconds. Pressing generate again writes a fresh version.
           </p>
           {usage?.signedIn && (
@@ -652,7 +652,7 @@ export function Generator() {
         </div>
 
         <div ref={resultRef} className="min-w-0 scroll-mt-24">
-          <p className="mb-2 text-xs font-semibold tracking-wider text-slate-400 uppercase dark:text-slate-500">
+          <p className="mb-2 text-xs font-semibold tracking-wider text-slate-600 uppercase dark:text-slate-500">
             What you get
           </p>
           {loading && (

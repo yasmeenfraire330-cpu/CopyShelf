@@ -13,15 +13,17 @@ export type MobileNavLink = { label: string; href: string };
  * Rendered as a fragment so the panel can sit in the header's own flex row
  * with `basis-full`: it wraps onto its own full-width line under the header
  * controls instead of squeezing sideways, so a narrow viewport never gets
- * horizontal overflow. Both the trigger and the panel are `sm:hidden`, so
- * nothing renders and nothing shifts at desktop widths.
+ * horizontal overflow. Both the trigger and the panel are hidden at and above
+ * the `upTo` breakpoint (`sm` by default; pass `lg` on pages whose desktop
+ * nav only appears at `lg`, so the menu covers the widths below it).
  */
-export function MobileMenu(props: { links: MobileNavLink[] }) {
+export function MobileMenu(props: { links: MobileNavLink[]; upTo?: "sm" | "lg" }) {
   const [open, setOpen] = useState(false);
+  const hideAbove = props.upTo === "lg" ? "lg:hidden" : "sm:hidden";
 
   return (
     <>
-      <div className="sm:hidden">
+      <div className={hideAbove}>
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
@@ -45,7 +47,7 @@ export function MobileMenu(props: { links: MobileNavLink[] }) {
         <nav
           id="mobile-nav-panel"
           aria-label="Site"
-          className="basis-full rounded-xl border border-slate-200 bg-white p-2 shadow-sm sm:hidden dark:border-white/10 dark:bg-slate-900/95"
+          className={`basis-full rounded-xl border border-slate-200 bg-white p-2 shadow-sm dark:border-white/10 dark:bg-slate-900/95 ${hideAbove}`}
         >
           <ul>
             {props.links.map((link) => (

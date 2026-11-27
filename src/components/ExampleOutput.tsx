@@ -131,7 +131,7 @@ export function ExampleOutput() {
           </OutputCard>
         </div>
 
-        <p className="mt-3 text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
+        <p className="mt-3 text-[11px] leading-relaxed text-slate-600 dark:text-slate-500">
           Fixed example text, kept to the same length rules as every real generation (title ≤ 60
           characters, 5 bullets, 60–150-word description, meta ≤ 155 characters). The copy buttons
           here copy the example itself.

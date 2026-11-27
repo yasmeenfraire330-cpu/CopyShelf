@@ -203,7 +203,7 @@ function EtsyListingsGuide() {
                   className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 dark:border-white/10 dark:bg-white/5 dark:text-slate-300"
                 >
                   {tag}
-                  <span className="ml-1.5 text-slate-400 dark:text-slate-500">
+                  <span className="ml-1.5 text-slate-600 dark:text-slate-500">
                     {String([...tag].length)}
                   </span>
                 </span>

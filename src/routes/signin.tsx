@@ -4,6 +4,7 @@ import { AccountMenu } from "~/components/AccountMenu";
 import { AuthForm } from "~/components/AuthForm";
 import { SITE_URL, socialMeta } from "~/lib/social";
 import { LivingLogo } from "~/components/LivingLogo";
+import { MobileMenu } from "~/components/MobileMenu";
 
 const PAGE_TITLE = "Sign in — CopyShelf";
 const PAGE_DESCRIPTION = "Sign in to your CopyShelf account.";
@@ -33,6 +34,14 @@ function SignInPage() {
             <LivingLogo />
             <span className="text-sm font-bold tracking-tight sm:text-base">CopyShelf</span>
           </a>
+          <MobileMenu
+                      links={[
+                        { label: "How it works", href: "/#how-it-works" },
+                        { label: "Who it's for", href: "/#who-its-for" },
+                        { label: "Pricing", href: "/#pricing" },
+                        { label: "FAQ", href: "/faq" },
+                      ]}
+                    />
           <AccountMenu compact />
         </div>
       </header>
