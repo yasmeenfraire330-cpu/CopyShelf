@@ -31,5 +31,12 @@
     "typescript": "^5.9.3",
     "vite": "^7.3.1",
     "vite-tsconfig-paths": "^6.0.5"
+  },
+  "overrides": {
+    "@tanstack/react-start": "1.168.60",
+    "@tanstack/react-router": "1.170.41",
+    "@tanstack/router-core": "1.171.34",
+    "@tanstack/start-client-core": "1.170.34",
+    "@tanstack/start-server-core": "1.169.39"
   }
 }
