@@ -172,7 +172,7 @@ function UpgradePanel({
       {paymentLinkUrl ? (
         <CheckoutButton
           plan="monthly"
-          className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
+          className="mt-3 inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-700 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2"
         >
           Upgrade to CopyShelf Pro
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="h-4 w-4" aria-hidden>
@@ -481,7 +481,7 @@ export function Generator() {
           <div className="space-y-4">
             <div>
               <label htmlFor="productName" className="mb-1.5 block text-sm font-medium text-slate-800 dark:text-slate-200">
-                Product name <span className="text-emerald-600 dark:text-emerald-400">*</span>
+                Product name <span className="text-emerald-700 dark:text-emerald-400">*</span>
               </label>
               <input
                 id="productName"
@@ -492,7 +492,7 @@ export function Generator() {
                 disabled={inputsDisabled}
                 maxLength={160}
                 required
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
               />
             </div>
 
@@ -508,13 +508,13 @@ export function Generator() {
                 placeholder="Kitchen & coffee"
                 disabled={inputsDisabled}
                 maxLength={120}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
               />
             </div>
 
             <div>
               <label htmlFor="rawNotes" className="mb-1.5 block text-sm font-medium text-slate-800 dark:text-slate-200">
-                Key features &amp; raw notes <span className="text-emerald-600 dark:text-emerald-400">*</span>
+                Key features &amp; raw notes <span className="text-emerald-700 dark:text-emerald-400">*</span>
               </label>
               <textarea
                 id="rawNotes"
@@ -528,7 +528,7 @@ export function Generator() {
                 placeholder={
                   "Whatever you have. For example:\nmatte stoneware, holds 400ml, reusable stainless filter, no paper filters needed, comes in 3 glazes, made in a small studio in Portugal, boxed gift-ready"
                 }
-                className="w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
+                className="w-full resize-y rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm leading-relaxed text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
               />
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 Only what you write here is used. CopyShelf won't add specs, materials or claims you
@@ -548,7 +548,7 @@ export function Generator() {
                 placeholder="Home coffee people who care how things look"
                 disabled={inputsDisabled}
                 maxLength={200}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
               />
             </div>
 
@@ -601,7 +601,7 @@ export function Generator() {
                 placeholder="hand-thrown, slow mornings"
                 disabled={inputsDisabled}
                 maxLength={200}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-500 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/30 focus:outline-none disabled:opacity-60 dark:border-white/15 dark:bg-slate-950/40 dark:text-white dark:placeholder:text-slate-500"
               />
             </div>
           </div>
