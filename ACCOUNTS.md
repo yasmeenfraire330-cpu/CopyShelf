@@ -1,14 +1,9 @@
 # CopyShelf accounts — server core
 
-The accounts backend is built, unit-tested and wired into the generator. It is
-**not** exposed as UI yet: there is no sign-up form, no sign-in page and no saved
-history view. Those are the next step, and they call the server functions listed
-below.
-
-Nothing here changes how the generator writes copy. Anonymous visitors keep
-exactly the behaviour they have today. When the database is absent, every account
-feature degrades honestly — the generator still works, and no account screen will
-pretend to work.
+Accounts, sign-in, sign-out, password reset and Pro saved history are live at
+www.getcopyshelf.com. A visitor must create an account to generate at all; a
+free account includes one generation. Sessions are HttpOnly/Secure/SameSite=lax;
+the database stores only a SHA-256 hash of each session token.
 
 ## Files
 
