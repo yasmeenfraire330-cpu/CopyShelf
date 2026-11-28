@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { AccountMenu } from "~/components/AccountMenu";
 import { LivingLogo } from "~/components/LivingLogo";
+import { MobileMenu } from "~/components/MobileMenu";
 import { GUIDES } from "~/lib/guides";
 import { SITE_URL, socialMeta } from "~/lib/social";
 
@@ -71,6 +72,14 @@ function BrandPage() {
               Pricing
             </a>
           </nav>
+          <MobileMenu
+                      links={[
+                        { label: "How it works", href: "/#how-it-works" },
+                        { label: "Who it's for", href: "/#who-its-for" },
+                        { label: "Pricing", href: "/#pricing" },
+                        { label: "FAQ", href: "/faq" },
+                      ]}
+                    />
           <div className="flex items-center gap-2">
             <AccountMenu compact />
             <a

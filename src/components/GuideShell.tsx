@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { AccountMenu } from "~/components/AccountMenu";
 import { Generator } from "~/components/Generator";
+import { MobileMenu } from "~/components/MobileMenu";
 import { GUIDES, type GuideId } from "~/lib/guides";
 import { LivingLogo } from "~/components/LivingLogo";
 
@@ -219,6 +220,17 @@ export function GuideShell({
               Pricing
             </a>
           </nav>
+          {/* The guide desktop nav only appears at `lg`, so the mobile menu
+              must cover everything below it (audit E-D1: the guides had no
+              mobile nav at all). Panel mirrors the desktop nav plus FAQ. */}
+          <MobileMenu
+            upTo="lg"
+            links={[
+              ...GUIDES.map((guide) => ({ label: guide.short, href: guide.href })),
+              { label: "Pricing", href: "/#pricing" },
+              { label: "FAQ", href: "/faq" },
+            ]}
+          />
           <div className="flex items-center gap-2">
             <AccountMenu compact />
             <a
