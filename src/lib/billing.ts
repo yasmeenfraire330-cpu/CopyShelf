@@ -17,14 +17,33 @@ export type BillingStatus = {
 };
 
 /**
+ * CHECKOUT PAUSE (owner instruction, 2026-11-23). While `true`, BOTH payment
+ * links read as `null` everywhere — the pricing card renders disabled,
+ * non-clickable controls — no matter what STRIPE_PAYMENT_LINK_URL /
+ * STRIPE_PAYMENT_LINK_URL_YEARLY hold in the environment. The pause is a code
+ * flag on purpose: it must not depend on a production secret edit, and
+ * reopening checkout is exactly this one line.
+ *
+ * Flip this back to `false` ONLY after LB-15 is closed: a live-mode Stripe
+ * webhook endpoint subscribed to all five events the handler implements
+ * (`checkout.session.completed`, `invoice.paid`, `invoice.payment_succeeded`,
+ * `charge.refunded`, `customer.subscription.deleted`). Until then an activated
+ * link would sell something the app cannot see — a real buyer could pay and
+ * receive nothing.
+ */
+export const CHECKOUT_PAUSED = true;
+
+/**
  * Server-only read of the checkout configuration. Mirrors `getGeneratorStatus`
  * in generator.ts: `process.env` is read at call time inside a server handler,
  * never in client code and never from a .env file (those aren't published).
  */
 export const getBillingStatus = createServerFn({ method: "GET" }).handler(
   async (): Promise<BillingStatus> => {
-    const paymentLinkUrl = process.env.STRIPE_PAYMENT_LINK_URL?.trim() || null;
-    const yearlyLinkUrl = process.env.STRIPE_PAYMENT_LINK_URL_YEARLY?.trim() || null;
+    // The pause wins over the environment: while the checkout pause holds, no
+    // link URL is served, whatever the env vars hold.
+    const paymentLinkUrl = CHECKOUT_PAUSED ? null : process.env.STRIPE_PAYMENT_LINK_URL?.trim() || null;
+    const yearlyLinkUrl = CHECKOUT_PAUSED ? null : process.env.STRIPE_PAYMENT_LINK_URL_YEARLY?.trim() || null;
     return { paymentLinkUrl, yearlyLinkUrl };
   },
 );

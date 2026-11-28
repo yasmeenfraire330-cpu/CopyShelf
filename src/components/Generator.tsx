@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
-import { getBillingStatus } from "~/lib/billing";
+import { getBillingStatus, CHECKOUT_PAUSED } from "~/lib/billing";
 import {
   generateCopy,
   getGeneratorStatus,
@@ -154,7 +154,8 @@ function UpgradePanel({
         {failure.message}
       </p>
       <p className="mt-4 text-sm font-semibold text-emerald-900 dark:text-emerald-100">
-        CopyShelf Pro — $12/month: unlimited reasonable use + saved history.
+        CopyShelf Pro — $12/month. Pro removes the free tier's 20-generations-a-day limit and adds
+        saved history.
       </p>
       {paymentLinkUrl ? (
         <a
@@ -180,14 +181,16 @@ function UpgradePanel({
           </button>
           {paymentLinkUrl === null && (
             <p className="mt-2 text-xs text-emerald-900/80 dark:text-emerald-100/80">
-              Checkout is being connected — the button switches on shortly. Your allowance resets on
-              its own; nothing else to do meanwhile.
+              {CHECKOUT_PAUSED
+                ? "CopyShelf Pro checkout is paused. You can still use the free tier without a card."
+                : "Checkout isn't available right now. Your allowance resets on its own; nothing else to do meanwhile."}
             </p>
           )}
         </>
       )}
       <p className="mt-3 text-xs leading-relaxed text-emerald-900/80 dark:text-emerald-100/80">
-        Pay with the same email you signed up with so Pro attaches to this account.
+        Checkout opens for your signed-in account — that's how Pro attaches to it. If you're signed
+        out, we'll take you to sign in first.
       </p>
     </div>
   );
