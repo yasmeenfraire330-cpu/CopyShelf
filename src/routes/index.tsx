@@ -576,7 +576,7 @@ function Home() {
                   <span className="text-sm text-slate-500 dark:text-slate-400">/month</span>
                 </div>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  or $10/mo billed yearly — 2 months free
+                  or $120 billed annually — 2 months free
                 </p>
                 <ul className="mt-5 space-y-2 text-sm text-slate-600 dark:text-slate-300">
                   {PRO_BENEFITS.map((benefit) => (
