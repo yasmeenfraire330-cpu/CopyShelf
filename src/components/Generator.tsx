@@ -167,7 +167,7 @@ function UpgradePanel({
         </svg>
       </a>
       <p className="mt-4 text-sm font-semibold text-emerald-900 dark:text-emerald-100">
-        CopyShelf Pro — $12/month: 500 generations a day.
+        CopyShelf Pro — $12/month: 100 generations a day.
       </p>
       {paymentLinkUrl ? (
         <CheckoutButton
@@ -707,7 +707,7 @@ export function Generator() {
                     >
                       Sign in
                     </a>{" "}
-                    to use it. CopyShelf Pro ($12/month) adds saved history and 500 generations a day.
+                    to use it. CopyShelf Pro ($12/month) raises your account to 100 generations a day.
                   </p>
                 </div>
               )}

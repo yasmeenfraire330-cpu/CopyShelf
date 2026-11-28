@@ -28,7 +28,7 @@ export const Route = createFileRoute("/faq")({
 /**
  * Every answer here describes only what CopyShelf does today, as built — no
  * planned features stated as live, no invented metrics, testimonials or
- * guarantees. The numbers (60/5/60–150/155, 1 per account, 500/day,
+ * guarantees. The numbers (60/5/60–150/155, 1 per account, 100/day,
  * $12/month) are the same ones enforced in src/lib/generator.ts,
  * src/lib/rate-limit.ts and src/lib/accounts/quota.ts.
  */
@@ -76,8 +76,9 @@ const FAQS: { question: string; answer: ReactNode }[] = [
         <p>
           The generator is free to try with an account — 1 free generation per account, no card
           needed. CopyShelf Pro is <strong>$12/month</strong> (or $120/year — two months free) and
-          adds saved history plus a far higher allowance: 500 generations a day, against the free
-          tier’s one generation per account. <strong>New Pro purchases are paused. You can still use the free tier.</strong> Checkout
+          adds a far higher allowance: 100 generations a day, against the free tier’s one generation
+          per account. History is on every account — a free account keeps the one result it generated.{" "}
+          <strong>New Pro purchases are paused. You can still use the free tier.</strong> Checkout
           normally runs on Stripe’s own hosted page, and you’re sent back to CopyShelf after paying.
         </p>
         <p className="mt-3">
@@ -95,13 +96,13 @@ const FAQS: { question: string; answer: ReactNode }[] = [
         <p>
           With a free account: 1 free generation per account, ever — not per day. Once that
           generation has succeeded, the account shows as used up. CopyShelf Pro raises that to
-          500 a day. When you reach a limit, you’re told so plainly; the Pro allowance resets on
+          100 a day. When you reach a limit, you’re told so plainly; the Pro allowance resets on
           its own each day.
         </p>
         <p className="mt-3">
           The generator is the same on every tier — same four blocks, same length rules. What Pro
-          adds is the higher allowance: 500 generations a day, and
-          every generation kept in History. A free account keeps the one result it generated.
+          adds is the higher allowance: 100 generations a day. History is on every account; a free
+          account keeps the one result it generated.
         </p>
       </>
     ),

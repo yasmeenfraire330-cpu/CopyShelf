@@ -399,7 +399,7 @@ export type UsageState = {
   isPro: boolean;
   /** Successful generations counted against the allowance (free: ever, clamped to 1; Pro: today). */
   used: number;
-  /** The caller's allowance (1 free generation per account, ever; 500/day Pro). */
+  /** The caller's allowance (1 free generation per account, ever; 100/day Pro). */
   cap: number;
 };
 

@@ -151,8 +151,8 @@ export function GuideCrossLinks({ current }: { current: GuideId }) {
         <h3 className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">Pricing</h3>
         <p className="mt-1.5 text-sm leading-relaxed text-emerald-900/90 dark:text-emerald-100/90">
           The generator works on an account — 1 free generation per account, no card
-          needed. CopyShelf Pro is $12/month (or $120/year) and adds saved history plus
-          500 generations a day.
+          needed. CopyShelf Pro is $12/month (or $120/year) and raises your account to 100
+          generations a day. History is on every account.
         </p>
         <a
           href="/#pricing"

@@ -112,7 +112,7 @@ const FREE_BENEFITS = [
 const PRO_BENEFITS = [
   "Everything in Free — the same generator, the same four blocks and length rules, all four tones.",
   "Saved history: every generation you make while signed in is kept to your account, ready to copy again from your history page.",
-  "A far higher daily allowance — 500 generations a day, against the free tier's 1 generation per account — so long sessions and bigger catalogues don't stop mid-way.",
+  "A far higher daily allowance — 100 generations a day, against the free tier's 1 generation per account — so long sessions and bigger catalogues don't stop mid-way.",
 ];
 
 /** Header links for the mobile menu — the same four the desktop nav shows,
@@ -140,7 +140,7 @@ const HOME_FAQS = [
   {
     question: "What does Pro cost?",
     answer:
-      "$12 a month, or $120 a year (two months free). Pro raises your account to 500 generations a day, and keeps every generation in History. History is on every account: a free account keeps the one result it generated. New Pro purchases are paused right now.",
+      "$12 a month, or $120 a year (two months free). Pro raises your account to 100 generations a day. History is on every account: a free account keeps the one result it generated. New Pro purchases are paused right now.",
   },
   {
     question: "Will it invent details about my product?",

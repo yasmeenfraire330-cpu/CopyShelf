@@ -6,7 +6,7 @@ import type { CopyBlocks, GenerationInput } from "~/lib/tones";
  *
  * Owner rule (2026-11-25): a signed-in FREE account gets exactly one successful
  * generation, ever — not per day, not per visitor, not per device. Pro is
- * untouched (its 500/day abuse guard lives in `~/lib/accounts/quota`). The
+ * untouched (its 100/day abuse guard lives in `~/lib/accounts/quota`). The
  * limit is read from the database against the authenticated account, never
  * from a cookie or a visitor identity, so signing out, another browser and a
  * cleared cookie all land on the same used-up account.

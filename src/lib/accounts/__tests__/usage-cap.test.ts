@@ -14,7 +14,7 @@ import type { PublicUser } from "../types";
 
 /**
  * Cap-messaging and usage-count tests: what an account at its allowance is
- * told (the free one-generation credit, Pro's 500/day guard), what the
+ * told (the free one-generation credit, Pro's 100/day guard), what the
  * generate endpoint's account-cap refusal carries on the wire, and what the
  * generator's usage counter is allowed to show. Runs against FakeDb — no
  * database server, no model, no network.
@@ -168,10 +168,10 @@ describe("accountCapFailure (the account-cap refusal on the wire)", () => {
       {
         allowed: false,
         mode: "account",
-        used: 500,
-        cap: 500,
+        used: 100,
+        cap: 100,
         hoursUntilReset: 3,
-        message: "You've used all 500 generations your account gets today. Your allowance resets in about 3 hours.",
+        message: "You've used all 100 generations your account gets today. Your allowance resets in about 3 hours.",
       },
       true,
     );
@@ -211,7 +211,7 @@ describe("the allowance check the endpoint runs first", () => {
     });
   });
 
-  test("a Pro account is still refused at its own 500/day abuse guard with the plain message", async () => {
+  test("a Pro account is still refused at its own 100/day abuse guard with the plain message", async () => {
     const user = await signedUpUser();
     const proUser: PublicUser = { ...user, isPro: true };
     seedGenerations(user.id, PRO_DAILY_GENERATION_CAP);
@@ -221,7 +221,7 @@ describe("the allowance check the endpoint runs first", () => {
     if (allowance.allowed) return;
     expect(allowance.used).toBe(PRO_DAILY_GENERATION_CAP);
     expect(allowance.cap).toBe(PRO_DAILY_GENERATION_CAP);
-    expect(allowance.message).toContain("500");
+    expect(allowance.message).toContain("100");
   });
 
   test("an anonymous caller is passed through, untouched", async () => {

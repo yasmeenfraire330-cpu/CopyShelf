@@ -54,7 +54,7 @@ import {
  * exactly ONE successful generation, ever, claimed atomically from the
  * database before any model call and released again if the generation fails;
  * a signed-out visitor is shown the sign-in prompt instead of a generation;
- * Pro keeps its 500/day abuse guard. The site-wide hourly ceiling still
+ * Pro keeps its 100/day abuse guard. The site-wide hourly ceiling still
  * applies to every signed-in caller.
  */
 
@@ -351,7 +351,7 @@ export const generateCopy = createServerFn({ method: "POST" })
       };
     }
 
-    // The account's own allowance. For Pro this is the 500/day abuse guard
+    // The account's own allowance. For Pro this is the 100/day abuse guard
     // (unchanged); for a free account it is a read-only look at the one
     // credit, which refuses an already-spent or in-flight account with the
     // credit's own copy before anything is claimed.
@@ -392,7 +392,7 @@ export const generateCopy = createServerFn({ method: "POST" })
         `[copyshelf] generation refused: account allowance reached (${String(allowance.used)}/${String(allowance.cap)})`,
       );
       const refusal = accountCapFailure(allowance, account.isPro);
-      // A Pro refusal is its own 500/day abuse guard — the free-credit verdict
+      // A Pro refusal is its own 100/day abuse guard — the free-credit verdict
       // does not apply. A free refusal here is a spent credit.
       return account.isPro ? refusal : { ...refusal, freeCredit: "spent" };
     }

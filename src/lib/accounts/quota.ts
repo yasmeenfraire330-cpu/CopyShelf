@@ -15,9 +15,9 @@ import {
  *   `~/lib/accounts/free-credit`; this module only adds a read-only look at
  *   the same state so a request that cannot claim still gets an honest,
  *   specific refusal, and so the usage counter shows 1 of 1 once spent.
- * - A PRO account keeps its 500/day allowance as an abuse guard behind the
- *   "unlimited reasonable use" plan — unchanged, per UTC day, with the same
- *   reset-time copy as before.
+ * - A PRO account keeps its 100/day allowance as an abuse guard behind the
+ *   published 100-a-day limit, per UTC day, with the same reset-time copy as
+ *   before.
  *
  * Anonymous visitors are untouched by both: since the free credit lives on an
  * account, the generate endpoint no longer writes for signed-out callers at
@@ -25,8 +25,8 @@ import {
  * module's documented contract for callers without an account.
  */
 
-/** Fair-use guard for Pro accounts: 25× the old free daily cap, never advertised. */
-export const PRO_DAILY_GENERATION_CAP = 500;
+/** Fair-use guard for Pro accounts. Advertised as "100 generations a day" — keep in step with the site copy. */
+export const PRO_DAILY_GENERATION_CAP = 100;
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -54,7 +54,7 @@ export function dailyCapMessage(cap: number, now: number = Date.now()): string {
   return `You've used all ${String(cap)} generations your account gets today. Your allowance resets in ${wait}.`;
 }
 
-/** The allowance that applies to this account: 1 ever for free, 500/day for Pro. */
+/** The allowance that applies to this account: 1 ever for free, 100/day for Pro. */
 export function capForUser(user: PublicUser): number {
   return user.isPro ? PRO_DAILY_GENERATION_CAP : FREE_GENERATION_CAP;
 }
@@ -150,7 +150,7 @@ export type UsageSnapshot =
  * Free accounts count against the one-generation rule (any successful
  * generation ever, clamped to the cap of 1 so an account created before the
  * rule with several rows still reads "1 of 1"). Pro accounts count today's
- * generations against the 500/day guard.
+ * generations against the 100/day guard.
  *
  * Signed out (or no database, or an uncountable error): the snapshot reports
  * signed-in false so the UI shows nothing rather than a made-up number. A
@@ -183,7 +183,7 @@ export async function usageForSession(
  *   request, which then claims the credit atomically (free-credit.ts) — the
  *   claim, not this look, is what two concurrent requests race on.
  * - A Pro account: count today's saved generations and refuse the request
- *   that would exceed the 500/day guard, with the real hours until reset.
+ *   that would exceed the 100/day guard, with the real hours until reset.
  * - Signed out: no account lookup and no account limit — the endpoint no
  *   longer generates for signed-out visitors (they get the sign-in prompt),
  *   but callers of this module without an account keep the documented
