@@ -246,8 +246,8 @@ describe("sessions", () => {
 });
 
 describe("free generation credit (read-only allowance)", () => {
-  test("the Pro guard's named constant is unchanged", () => {
-    expect(PRO_DAILY_GENERATION_CAP).toBe(500);
+  test("the Pro guard's named constant is 100", () => {
+    expect(PRO_DAILY_GENERATION_CAP).toBe(100);
   });
 
   test("a fresh free account is allowed its one credit; once a success exists it is used up", async () => {
@@ -423,15 +423,15 @@ describe("pro allowance", () => {
     expect(allowance.allowed).toBe(true);
     if (!allowance.allowed || allowance.mode !== "account") return;
     expect(allowance.used).toBe(20);
-    expect(allowance.cap).toBe(500);
+    expect(allowance.cap).toBe(100);
   });
 
-  test("the pro abuse guard refuses at 500 with the real reset time", async () => {
-    seedGenerations(fake, proUser().id, 500, ISO_NOW);
+  test("the pro abuse guard refuses at 100 with the real reset time", async () => {
+    seedGenerations(fake, proUser().id, 100, ISO_NOW);
     const refusal = await resolveGenerationAllowance({ db: fake.sql, user: proUser(), now: ISO_NOW });
     expect(refusal.allowed).toBe(false);
     if (refusal.allowed) return;
-    expect(refusal.message).toContain("500");
+    expect(refusal.message).toContain("100");
     expect(refusal.hoursUntilReset).toBe(12);
     expect(refusal.message).toContain("resets in");
   });

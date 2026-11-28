@@ -111,8 +111,8 @@ const FREE_BENEFITS = [
 /** Benefit bullets for the Pro plan card — each one live today, verified. */
 const PRO_BENEFITS = [
   "Everything in Free — the same generator, the same four blocks and length rules, all four tones.",
-  "Saved history: every generation you make while signed in is kept to your account, ready to copy again from your history page.",
-  "A far higher daily allowance — 500 generations a day, against the free tier's 1 generation per account — so long sessions and bigger catalogues don't stop mid-way.",
+  "Saved history is included on every account, including Free — every generation you make while signed in is kept to your account, ready to copy again from your history page.",
+  "A far higher daily allowance — 100 generations a day, against the free tier's 1 generation per account — so long sessions and bigger catalogues don't stop mid-way.",
 ];
 
 /** Header links for the mobile menu — the same four the desktop nav shows,
@@ -140,7 +140,7 @@ const HOME_FAQS = [
   {
     question: "What does Pro cost?",
     answer:
-      "$12 a month, or $120 a year (two months free). Pro raises your account to 500 generations a day, and keeps every generation in History. History is on every account: a free account keeps the one result it generated. New Pro purchases are paused right now.",
+      "$12 a month, or $120 a year (two months free). Pro raises your account to 100 generations a day. History is on every account: a free account keeps the one result it generated. New Pro purchases are paused right now.",
   },
   {
     question: "Will it invent details about my product?",
@@ -257,9 +257,10 @@ function Home() {
               </p>
             ) : welcomeSession.signedIn && welcomeSession.user ? (
               <p className="text-sm leading-relaxed font-medium">
-                Thanks for choosing CopyShelf Pro! Your saved history and higher allowance switch
-                on for {welcomeSession.user.email} as soon as we process the payment confirmation —
-                usually within a few minutes. You can keep using the generator meanwhile.
+                Thanks for choosing CopyShelf Pro! Your higher daily allowance switches on for{" "}
+                {welcomeSession.user.email} as soon as we process the payment confirmation — usually
+                within a few minutes. Saved history is included on every account. You can keep using
+                the generator meanwhile.
               </p>
             ) : (
               <p className="text-sm leading-relaxed font-medium">
@@ -268,7 +269,8 @@ function Home() {
                   Sign in
                 </a>{" "}
                 with the account you used at checkout — Pro is tied to the account you sign in
-                with, and your saved history and higher allowance switch on there.
+                with, and your higher daily allowance switches on there. Saved history is included
+                on every account.
               </p>
             )}
             <button
@@ -512,7 +514,7 @@ function Home() {
             <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">Pricing</h2>
             <p className="mt-2 max-w-xl text-sm text-slate-600 dark:text-slate-300">
               Start free, upgrade when your listings outgrow the free limits. One paid plan, one
-              price — the same generator, with saved history and higher limits switched on.
+              price — the same generator and saved history, with a higher daily limit on Pro.
             </p>
 
             <div className="mt-8 grid gap-5 md:grid-cols-2">
@@ -574,7 +576,7 @@ function Home() {
                   <span className="text-sm text-slate-500 dark:text-slate-400">/month</span>
                 </div>
                 <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                  or $10/mo billed yearly — 2 months free
+                  or $120 billed annually — 2 months free
                 </p>
                 <ul className="mt-5 space-y-2 text-sm text-slate-600 dark:text-slate-300">
                   {PRO_BENEFITS.map((benefit) => (
@@ -609,7 +611,8 @@ function Home() {
                       </p>
                       <p className="mt-1.5 text-sm leading-relaxed text-emerald-800/90 dark:text-emerald-300/90">
                         Your plan is active{pricingSession?.user?.email ? ` for ${pricingSession.user.email}` : ""} —
-                        saved history and the higher daily allowance are switched on.
+                        your higher daily allowance is switched on. Saved history is included on
+                        every account.
                       </p>
                       <a
                         href="/history"
@@ -705,7 +708,7 @@ function Home() {
                         sign in
                       </a>{" "}
                       first — checkout is opened for your account, and that's how your purchase
-                      attaches to it and unlocks saved history.
+                      attaches to it and unlocks Pro's higher daily limit.
                     </p>
                   )}
                 </div>
