@@ -111,7 +111,7 @@ const FREE_BENEFITS = [
 /** Benefit bullets for the Pro plan card — each one live today, verified. */
 const PRO_BENEFITS = [
   "Everything in Free — the same generator, the same four blocks and length rules, all four tones.",
-  "Saved history: every generation you make while signed in is kept to your account, ready to copy again from your history page.",
+  "Saved history is included on every account, including Free — every generation you make while signed in is kept to your account, ready to copy again from your history page.",
   "A far higher daily allowance — 100 generations a day, against the free tier's 1 generation per account — so long sessions and bigger catalogues don't stop mid-way.",
 ];
 
@@ -257,9 +257,10 @@ function Home() {
               </p>
             ) : welcomeSession.signedIn && welcomeSession.user ? (
               <p className="text-sm leading-relaxed font-medium">
-                Thanks for choosing CopyShelf Pro! Your saved history and higher allowance switch
-                on for {welcomeSession.user.email} as soon as we process the payment confirmation —
-                usually within a few minutes. You can keep using the generator meanwhile.
+                Thanks for choosing CopyShelf Pro! Your higher daily allowance switches on for{" "}
+                {welcomeSession.user.email} as soon as we process the payment confirmation — usually
+                within a few minutes. Saved history is included on every account. You can keep using
+                the generator meanwhile.
               </p>
             ) : (
               <p className="text-sm leading-relaxed font-medium">
@@ -268,7 +269,8 @@ function Home() {
                   Sign in
                 </a>{" "}
                 with the account you used at checkout — Pro is tied to the account you sign in
-                with, and your saved history and higher allowance switch on there.
+                with, and your higher daily allowance switches on there. Saved history is included
+                on every account.
               </p>
             )}
             <button
@@ -609,7 +611,8 @@ function Home() {
                       </p>
                       <p className="mt-1.5 text-sm leading-relaxed text-emerald-800/90 dark:text-emerald-300/90">
                         Your plan is active{pricingSession?.user?.email ? ` for ${pricingSession.user.email}` : ""} —
-                        saved history and the higher daily allowance are switched on.
+                        your higher daily allowance is switched on. Saved history is included on
+                        every account.
                       </p>
                       <a
                         href="/history"
