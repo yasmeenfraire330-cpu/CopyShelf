@@ -201,8 +201,8 @@ function HistoryPage() {
           <div className="mt-8 rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center dark:border-white/10 dark:bg-white/5">
             <h2 className="text-lg font-semibold">Sign in to see your saved generations</h2>
             <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-              Saved history is part of CopyShelf Pro. Sign in with the account your subscription is
-              on, and everything you've generated while signed in appears here.
+              Saved history is included with every CopyShelf account. Sign in with the account you
+              used to generate, and everything you've generated while signed in appears here.
             </p>
             <div className="mt-4 flex flex-col items-center justify-center gap-2 sm:flex-row">
               <a

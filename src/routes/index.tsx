@@ -514,7 +514,7 @@ function Home() {
             <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">Pricing</h2>
             <p className="mt-2 max-w-xl text-sm text-slate-600 dark:text-slate-300">
               Start free, upgrade when your listings outgrow the free limits. One paid plan, one
-              price — the same generator, with saved history and higher limits switched on.
+              price — the same generator and saved history, with a higher daily limit on Pro.
             </p>
 
             <div className="mt-8 grid gap-5 md:grid-cols-2">
@@ -708,7 +708,7 @@ function Home() {
                         sign in
                       </a>{" "}
                       first — checkout is opened for your account, and that's how your purchase
-                      attaches to it and unlocks saved history.
+                      attaches to it and unlocks Pro's higher daily limit.
                     </p>
                   )}
                 </div>
