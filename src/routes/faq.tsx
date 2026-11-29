@@ -303,13 +303,17 @@ function FaqPage() {
             <a href="/faq" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               FAQ
             </a>
-            <a
-              href="https://www.futuretools.io/"
-              target="_blank"
-              rel="noopener"
-              className="transition hover:text-slate-700 dark:hover:text-slate-200"
-            >
-              Discover more AI tools at FutureTools ↗
+            <a href="/privacy" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Privacy
+            </a>
+            <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Terms
+            </a>
+            <a href="/brand" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Brand
+            </a>
+            <a href="mailto:support@getcopyshelf.com" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Contact
             </a>
           </nav>
         </div>

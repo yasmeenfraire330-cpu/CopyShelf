@@ -320,6 +320,7 @@ function Home() {
             className="pointer-events-none absolute inset-0 bg-[radial-gradient(60rem_30rem_at_50%_-10rem,rgba(16,185,129,0.14),transparent)] dark:bg-[radial-gradient(60rem_30rem_at_50%_-10rem,rgba(16,185,129,0.18),transparent)]"
           />
           <div className="relative mx-auto max-w-6xl px-5 py-14 sm:py-20">
+            <div className="grid gap-10 lg:grid-cols-2 lg:items-center">
             <div className="max-w-2xl">
               <span className="inline-flex items-center gap-2 rounded-full border border-emerald-600/20 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 dark:border-emerald-400/25 dark:bg-emerald-500/10 dark:text-emerald-300">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />
@@ -376,6 +377,35 @@ function Home() {
                 <a href="#example" className="underline decoration-dotted underline-offset-2 hover:text-emerald-700 dark:hover:text-emerald-300">example below</a>,
                 clearly labelled as one.
               </p>
+            </div>
+            {/* Hero visual: a static preview of the four blocks, so the hero
+                is not an empty gradient on the right. Labelled as an example,
+                using the same candle example shown below. */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-white/10 dark:bg-slate-900/60" aria-label="Example listing copy preview">
+              <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase dark:text-emerald-300">
+                Example output — not a live generation
+              </p>
+              <p className="mt-2 text-base font-semibold leading-snug">
+                Hand-Poured Soy Candle — Cedar &amp; Bergamot, 35-Hour Burn
+              </p>
+              <ul className="mt-3 space-y-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                <li>• Cedar and bergamot fill the room without ever taking over.</li>
+                <li>• About 35 hours of burn time from one 180ml tin.</li>
+                <li>• Hand-poured in small batches in our Leeds studio.</li>
+                <li>• The reusable tin suits a shelf, a desk or a bedside table.</li>
+                <li>• Gift-boxed as standard, so it&apos;s ready to hand over as it is.</li>
+              </ul>
+              <p className="mt-3 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                Plus a 100–150-word description and an SEO meta description — the
+                full example is below, with the notes it was written from.
+              </p>
+              <a href="#example" className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                See the full example
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} className="h-4 w-4" aria-hidden>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+              </a>
+            </div>
             </div>
           </div>
         </section>
@@ -645,8 +675,16 @@ function Home() {
                       </button>
                       {paymentLinkUrl === null && (
                         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-                          Payments open shortly — checkout is being connected. The free tier stays
-                          available meanwhile.
+                          Pro checkout isn&apos;t connected yet — the free tier stays available
+                          meanwhile.{" "}
+                          <a href="/signup" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
+                            Create a free account
+                          </a>{" "}
+                          or write to{" "}
+                          <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
+                            support@getcopyshelf.com
+                          </a>{" "}
+                          if you want Pro.
                         </p>
                       )}
                     </>
@@ -773,15 +811,23 @@ function Home() {
             <a href="/faq" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               FAQ
             </a>
-            <a
-              href="https://www.futuretools.io/"
-              target="_blank"
-              rel="noopener"
-              className="transition hover:text-slate-700 dark:hover:text-slate-200"
-            >
-              Discover more AI tools at FutureTools ↗
+            <a href="/privacy" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Privacy
+            </a>
+            <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Terms
+            </a>
+            <a href="/brand" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Brand
+            </a>
+            <a href="mailto:support@getcopyshelf.com" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Contact
             </a>
           </nav>
+          <p className="mt-4 text-xs leading-relaxed text-slate-400 dark:text-slate-500">
+            CopyShelf at getcopyshelf.com writes product-listing copy. It is not
+            affiliated with the clipboard manager of the same name.
+          </p>
         </div>
       </footer>
     </div>

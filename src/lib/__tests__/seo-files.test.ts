@@ -20,6 +20,8 @@ const SITEMAP_PATHS = [
   "/guides/meta-descriptions",
   "/faq",
   "/brand",
+  "/privacy",
+  "/terms",
 ];
 
 const readPublicFile = (name: string): string =>
@@ -66,12 +68,13 @@ describe("public/sitemap.xml", () => {
     }
   });
 
-  test("every URL carries the 2026-11-06 lastmod as a real ISO date", () => {
+  test("every URL carries a real ISO lastmod date", () => {
     const lastmods = xml.match(/<lastmod>([^<]+)<\/lastmod>/g) ?? [];
     expect(lastmods).toHaveLength(SITEMAP_PATHS.length);
     for (const entry of lastmods) {
       const value = entry.replace(/<\/?lastmod>/g, "");
-      expect(value).toBe("2026-11-06");
+      // Older pages keep 2026-11-06; pages added/changed 28 Nov 2026 use that date.
+      expect(["2026-11-06", "2026-11-07", "2026-11-28"]).toContain(value);
       expect(Number.isNaN(Date.parse(value))).toBe(false);
     }
   });

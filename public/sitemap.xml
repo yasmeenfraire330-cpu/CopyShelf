@@ -1,29 +1,37 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- CopyShelf sitemap. Base URL matches SITE_URL in src/lib/social.ts; update
-     both together. lastmod: 2026-11-07 (brand assets page added). -->
+     both together. lastmod: 2026-11-28 (privacy and terms pages added). -->
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/</loc>
+    <loc>https://getcopyshelf.com/</loc>
+    <lastmod>2026-11-28</lastmod>
+  </url>
+  <url>
+    <loc>https://getcopyshelf.com/guides/product-descriptions</loc>
     <lastmod>2026-11-06</lastmod>
   </url>
   <url>
-    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/guides/product-descriptions</loc>
+    <loc>https://getcopyshelf.com/guides/etsy-listings</loc>
     <lastmod>2026-11-06</lastmod>
   </url>
   <url>
-    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/guides/etsy-listings</loc>
+    <loc>https://getcopyshelf.com/guides/meta-descriptions</loc>
     <lastmod>2026-11-06</lastmod>
   </url>
   <url>
-    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/guides/meta-descriptions</loc>
+    <loc>https://getcopyshelf.com/faq</loc>
     <lastmod>2026-11-06</lastmod>
   </url>
   <url>
-    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/faq</loc>
-    <lastmod>2026-11-06</lastmod>
+    <loc>https://getcopyshelf.com/brand</loc>
+    <lastmod>2026-11-07</lastmod>
   </url>
   <url>
-    <loc>https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/brand</loc>
-    <lastmod>2026-11-06</lastmod>
+    <loc>https://getcopyshelf.com/privacy</loc>
+    <lastmod>2026-11-28</lastmod>
+  </url>
+  <url>
+    <loc>https://getcopyshelf.com/terms</loc>
+    <lastmod>2026-11-28</lastmod>
   </url>
 </urlset>

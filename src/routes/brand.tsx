@@ -161,6 +161,18 @@ function BrandPage() {
             <a href="/faq" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               FAQ
             </a>
+            <a href="/privacy" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Privacy
+            </a>
+            <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Terms
+            </a>
+            <a href="/brand" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Brand
+            </a>
+            <a href="mailto:support@getcopyshelf.com" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Contact
+            </a>
           </nav>
         </div>
       </footer>

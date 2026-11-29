@@ -51,7 +51,7 @@ describe("reset links (the reported localhost-redirect bug)", () => {
 
     const url = new URL(link);
     expect(url.protocol).toBe("https:");
-    expect(url.host).toBe("3e1ea26d4e607bfcfda390d3d90d53ce.cto.site");
+    expect(url.host).toBe("getcopyshelf.com");
     expect(url.port).toBe("");
     expect(url.pathname).toBe("/reset");
     expect(url.searchParams.get("token")).toBe("a-token");
@@ -63,9 +63,7 @@ describe("reset links (the reported localhost-redirect bug)", () => {
 
   test("the link carries a URL-safe token and stays one clean absolute URL", () => {
     const link = buildResetLink("abc-_123");
-    expect(link.startsWith("https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/reset?token=")).toBe(
-      true,
-    );
+    expect(link.startsWith("https://getcopyshelf.com/reset?token=")).toBe(true);
     expect(link.includes(" ")).toBe(false);
     expect(link.endsWith("abc-_123")).toBe(true);
   });
@@ -74,7 +72,7 @@ describe("reset links (the reported localhost-redirect bug)", () => {
     // Imported again through the builder rather than the constant directly, so
     // the test breaks if the wiring ever changes.
     const url = new URL(buildResetLink("x"));
-    expect(url.hostname.endsWith(".cto.site")).toBe(true);
+    expect(url.hostname).toBe("getcopyshelf.com");
   });
 });
 
@@ -281,7 +279,7 @@ describe("link redaction in server logs (F6)", () => {
 
     expect(RESET_LOG_TOKEN_CHARS).toBe(8);
     // The ellipsis is percent-encoded when the URL is re-serialised.
-    expect(redacted.startsWith("https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/reset?token=abcd1234%E2%80%A6")).toBe(
+    expect(redacted.startsWith("https://getcopyshelf.com/reset?token=abcd1234%E2%80%A6")).toBe(
       true,
     );
     // Nothing beyond the first eight characters survives.

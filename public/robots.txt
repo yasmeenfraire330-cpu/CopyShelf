@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://3e1ea26d4e607bfcfda390d3d90d53ce.cto.site/sitemap.xml
+Sitemap: https://getcopyshelf.com/sitemap.xml
