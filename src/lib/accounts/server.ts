@@ -397,14 +397,14 @@ export type UsageState = {
   signedIn: boolean;
   /** Which plan the caller is on — only meaningful when signedIn is true. */
   isPro: boolean;
-  /** Generations saved since the start of the UTC day. */
+  /** Successful generations counted against the allowance (free: ever, clamped to 1; Pro: today). */
   used: number;
-  /** The caller's daily allowance (20 free, 500 Pro). */
+  /** The caller's allowance (1 free generation per account, ever; 500/day Pro). */
   cap: number;
 };
 
 /**
- * Today's generation count for the signed-in account, or signedIn false.
+ * The caller's generation count for the signed-in account, or signedIn false.
  *
  * Backed by the pure `usageForSession` in quota.ts (unit-tested with the fake
  * database); this wrapper only adds the session lookup. A signed-out visitor or

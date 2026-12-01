@@ -37,6 +37,7 @@ export class FakeDb {
   loginAttempts: Row[] = [];
   purchaseReferences: Row[] = [];
   purchases: Row[] = [];
+  freeGenerationClaims: Row[] = [];
   /** Every statement text that reached the fake, in order (for "no query ran" assertions). */
   statements: string[] = [];
   /** When set, any matching statement throws — used to simulate storage failures. */
@@ -735,7 +736,111 @@ export class FakeDb {
       return [];
     }
 
+    // --- free_generation_claims (one free generation per account, ever) ------
+    // The conditional insert IS the atomic claim: an existing row for the user
+    // makes it a no-op (the real unique index on user_id would), reported as
+    // an empty result just like `on conflict do nothing returning`.
+    if (text.startsWith("insert into free_generation_claims")) {
+      const userId = String(values[0]);
+      if (!this.users.some((user) => user.id === userId)) {
+        throw new Error(
+          "insert or update on table free_generation_claims violates foreign key constraint",
+        );
+      }
+      if (this.freeGenerationClaims.some((row) => row.user_id === userId)) {
+        return [];
+      }
+      const claimedAt = new Date().toISOString();
+      const row: Row = {
+        id: `00000000-0000-4000-8000-cccccccc-${String(this.nextReferenceSeq++).padStart(12, "0")}`,
+        user_id: userId,
+        state: "claimed",
+        claimed_at: claimedAt,
+        spent_at: null,
+      };
+      this.freeGenerationClaims.push(row);
+      return [{ id: row.id, user_id: row.user_id, claimed_at: claimedAt }];
+    }
+
+    if (text.startsWith("select id, state, claimed_at from free_generation_claims")) {
+      const userId = String(values[0]);
+      return this.freeGenerationClaims
+        .filter((row) => row.user_id === userId)
+        .map((row) => ({ id: row.id, state: row.state, claimed_at: row.claimed_at }));
+    }
+
+    if (text.startsWith("delete from free_generation_claims")) {
+      // Release-on-failure and the stale-orphan reclaim, both conditional on
+      // the claim row's own id.
+      const claimId = String(values[0]);
+      const removed = this.freeGenerationClaims.filter((row) => row.id === claimId);
+      this.freeGenerationClaims = this.freeGenerationClaims.filter((row) => row.id !== claimId);
+      return removed.map((row) => ({ id: row.id, user_id: row.user_id }));
+    }
+
+    if (text.startsWith("update free_generation_claims set state = 'spent'")) {
+      const [spentAt, claimId] = values;
+      // The late-settlement guard (spendClaimIfHeld) spends conditionally on
+      // `state = 'claimed'` and returns the row it spent; a claim that was
+      // reclaimed meanwhile is gone or already spent, so it reports no rows.
+      const conditional = text.includes("and state = 'claimed'");
+      const updated: Row[] = [];
+      for (const row of this.freeGenerationClaims) {
+        if (row.id === String(claimId) && (!conditional || row.state === "claimed")) {
+          row.state = "spent";
+          row.spent_at = String(spentAt);
+          updated.push({ id: row.id });
+        }
+      }
+      return updated;
+    }
+
+    if (
+      text.startsWith(
+        "with spend as ( update free_generation_claims set state = 'spent'",
+      ) &&
+      text.includes("from spend returning id")
+    ) {
+      // The atomic spend-and-save (owner merge blocker 2026-11-25): ONE
+      // statement, so the fake must give it the atomicity the real one has.
+      // The spend matches only this claim row while it is still `claimed`,
+      // and the generations insert reads FROM the spend — zero spent rows
+      // commit nothing (a reclaimed claim saves nothing), one spent row
+      // commits both together, and a throw anywhere leaves the claim exactly
+      // as it was.
+      const [spentAt, claimId, genUserId, inputsJson, outputsJson] = values;
+      const claim = this.freeGenerationClaims.find(
+        (row) => row.id === String(claimId) && row.state === "claimed",
+      );
+      if (!claim) return []; // the update matched nothing: the insert reads an empty set
+      if (!this.users.some((user) => user.id === String(genUserId))) {
+        throw new Error("insert or update on table generations violates foreign key constraint");
+      }
+      claim.state = "spent";
+      claim.spent_at = String(spentAt);
+      const row: Row = {
+        id: this.id(),
+        user_id: String(genUserId),
+        inputs: JSON.parse(String(inputsJson)) as unknown,
+        outputs: JSON.parse(String(outputsJson)) as unknown,
+        created_at: new Date().toISOString(),
+      };
+      this.generations.push(row);
+      return [{ id: row.id }];
+    }
+
     // --- generations -------------------------------------------------------
+    // All-time count (the free one-per-account rule reads successes ever, not
+    // per day). Matched before the per-day count, which carries created_at.
+    if (
+      text.startsWith("select count(*)::int as used from generations") &&
+      !text.includes("created_at")
+    ) {
+      const userId = String(values[0]);
+      const used = this.generations.filter((row) => row.user_id === userId).length;
+      return [{ used }];
+    }
+
     if (text.startsWith("select count(*)::int as used from generations")) {
       const userId = String(values[0]);
       const since = asTime(values[1]);
