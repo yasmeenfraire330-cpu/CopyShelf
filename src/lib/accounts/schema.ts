@@ -78,8 +78,18 @@ const STATEMENTS: string[] = [
      subscription_id text,
      email text,
      event_created bigint,
-     processed_at timestamptz not null default now()
-   )`,
+     processed_at timestamptz not null default now(),
+     payload jsonb
+  )`,
+  // The invoice payload column (option A, invoice-before-checkout proposal
+  // 2026-11-25): a paid invoice delivered BEFORE the checkout that binds its
+  // subscription's reference is recorded here with its own object, so the later
+  // bind can RE-APPLY it through the same invoice grant path — the app holds no
+  // Stripe API key, so the bind-time catch-up's only source of the invoice's
+  // price evidence is this record. Nullable: only paid-invoice grant-path
+  // records carry it; every other row (and legacy rows) stay null and are
+  // invisible to the catch-up.
+  `alter table stripe_events add column if not exists payload jsonb`,
   // The guard queries anchor on whichever ids/email an event carries.
   `create index if not exists stripe_events_subscription_idx on stripe_events (subscription_id)`,
   `create index if not exists stripe_events_customer_idx on stripe_events (customer_id)`,
@@ -129,6 +139,15 @@ const STATEMENTS: string[] = [
    )`,
   `create index if not exists purchase_references_account_idx on purchase_references (account_id)`,
   `create index if not exists purchase_references_expires_idx on purchase_references (expires_at)`,
+  // The checkout-time binding (finding 3(a), 2026-11-25): a real
+  // checkout.session.completed payload carries no line_items and the app holds
+  // no Stripe API key to fetch them, so the grant waits for the subscription's
+  // first invoice (whose lines carry the price ids). The bind records WHICH
+  // subscription the verified reference was spent on, so that invoice can find
+  // the account and claim the reference. Nullable: references bound before it
+  // existed have no subscription id until their next checkout completes.
+  `alter table purchase_references add column if not exists stripe_subscription_id text`,
+  `create index if not exists purchase_references_subscription_idx on purchase_references (stripe_subscription_id)`,
   // Purchases (D3 design §3.2): one row per ACCEPTED payment, so "what was
   // bought" is answerable — the allowlisted price, the amount, the Stripe ids.
   // `stripe_event_id` is unique, which makes a redelivery a no-op here too.

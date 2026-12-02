@@ -1,7 +1,7 @@
 {
   "include": ["**/*.ts", "**/*.tsx"],
-  "//": "Test files run under Bun, whose `bun:test` types are not part of this tsconfig's `types` list; excluding them keeps `tsc --noEmit` clean for shipped code. serve.ts likewise only ever runs under Bun (`Bun.serve`, `import.meta.dir`).",
-  "exclude": ["dist", "src/lib/__tests__", "src/lib/accounts/__tests__", "serve.ts"],
+  "//": "Test files run under Bun, whose `bun:test` types are not part of this tsconfig's `types` list; excluding them keeps `tsc --noEmit` clean for shipped code. serve.ts and serve-preview.ts likewise only ever run under Bun (`Bun.serve`, `import.meta.dir`).",
+  "exclude": ["dist", "src/lib/__tests__", "src/lib/accounts/__tests__", "src/lib/preview/__tests__", "serve.ts", "serve-preview.ts"],
   "compilerOptions": {
     "target": "ES2022",
     "jsx": "react-jsx",

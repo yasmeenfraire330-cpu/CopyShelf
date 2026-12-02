@@ -189,6 +189,7 @@ export class FakeDb {
         expires_at: String(expiresAt),
         used_at: null,
         checkout_session_id: null,
+        stripe_subscription_id: null,
         status: "issued",
       };
       this.purchaseReferences.push(row);
@@ -206,6 +207,54 @@ export class FakeDb {
           used_at: row.used_at,
           expires_at: row.expires_at,
         }));
+    }
+
+    if (text.startsWith("update purchase_references set stripe_subscription_id = ?")) {
+      // The checkout-time bind (finding 3(a)): the reference records which
+      // subscription the paid session created (values: sub, sessionId, refId).
+      // Conditional on `issued`, like every other reference transition.
+      const [subscriptionId, checkoutSessionId, referenceId] = values;
+      const reference = this.purchaseReferences.find(
+        (row) => row.id === referenceId && row.status === "issued",
+      );
+      if (!reference) return [];
+      reference.stripe_subscription_id = String(subscriptionId);
+      reference.checkout_session_id = String(checkoutSessionId);
+      return [{ id: reference.id }];
+    }
+
+    if (
+      text.startsWith(
+        "select id, account_id from purchase_references where stripe_subscription_id = ?",
+      )
+    ) {
+      // The invoice's binding tier (finding 3(a)): the still-spendable
+      // reference the checkout bound to this subscription, newest bind first.
+      // Expiry is not re-checked here — the bind happened while the reference
+      // was live and the invoice is Stripe's proof the money moved.
+      const subscriptionId = String(values[0]);
+      const matches = this.purchaseReferences
+        .filter(
+          (row) => row.stripe_subscription_id === subscriptionId && row.status === "issued",
+        )
+        .sort((a, b) => String(b.issued_at).localeCompare(String(a.issued_at)));
+      return matches.slice(0, 1).map((row) => ({ id: row.id, account_id: row.account_id }));
+    }
+
+    if (text.startsWith("update purchase_references set status = 'paid', used_at = ? where id = ?")) {
+      // The invoice-side claim of a bound reference (finding 3(a)): the same
+      // conditional issued→paid gate as the checkout claim below, but the bind
+      // already recorded checkout_session_id, so this statement leaves it —
+      // an invoice event carries no session id. Must stay ahead of the generic
+      // claim matcher, whose statement also writes checkout_session_id.
+      const [usedAt, referenceId] = values;
+      const reference = this.purchaseReferences.find(
+        (row) => row.id === referenceId && row.status === "issued",
+      );
+      if (!reference) return [];
+      reference.status = "paid";
+      reference.used_at = String(usedAt);
+      return [{ account_id: reference.account_id }];
     }
 
     if (text.startsWith("update purchase_references set status = 'paid'")) {
@@ -492,8 +541,45 @@ export class FakeDb {
       );
     }
 
+    if (text.startsWith("select event_id, type, event_created, payload from stripe_events")) {
+      // The bind-time catch-up (option A, invoice-before-checkout): the paid
+      // invoices recorded for one subscription that carry their stored object —
+      // the payload the bind re-applies through the ordinary invoice grant
+      // path. Oldest first; rows without a payload (other types, legacy rows)
+      // are invisible to the catch-up by construction.
+      const subscriptionId = String(values[0]);
+      return this.stripeEvents
+        .filter(
+          (row) =>
+            (row.type === "invoice.paid" || row.type === "invoice.payment_succeeded") &&
+            row.subscription_id === subscriptionId &&
+            row.payload != null,
+        )
+        .sort((a, b) => {
+          const aAt = a.event_created == null ? Number.POSITIVE_INFINITY : Number(a.event_created);
+          const bAt = b.event_created == null ? Number.POSITIVE_INFINITY : Number(b.event_created);
+          if (aAt !== bAt) return aAt - bAt;
+          return Number(a.id) - Number(b.id);
+        })
+        .map((row) => ({
+          event_id: row.event_id,
+          type: row.type,
+          event_created: row.event_created,
+          payload: row.payload,
+        }));
+    }
+
+    if (text.startsWith("select id from purchases where stripe_event_id = ?")) {
+      // The catch-up's "already granted" skip: a purchases row keyed by the
+      // invoice's own event id is the durable applied marker.
+      const eventId = String(values[0]);
+      return this.purchases
+        .filter((row) => row.stripe_event_id === eventId)
+        .map((row) => ({ id: row.id }));
+    }
+
     if (text.startsWith("insert into stripe_events")) {
-      const [eventId, type, customerId, subscriptionId, email, eventCreated] = values;
+      const [eventId, type, customerId, subscriptionId, email, eventCreated, payload] = values;
       if (this.stripeEvents.some((row) => row.event_id === String(eventId))) {
         // `on conflict (event_id) do nothing` — a redelivery never fails.
         return [];
@@ -506,6 +592,9 @@ export class FakeDb {
         subscription_id: subscriptionId == null ? null : String(subscriptionId),
         email: email == null ? null : String(email),
         event_created: eventCreated == null ? null : Number(eventCreated),
+        // jsonb round-trip: the handler stringifies, Postgres parses; the fake
+        // mirrors that so the catch-up reads an object either way.
+        payload: payload == null ? null : JSON.parse(String(payload)),
       });
       return [];
     }

@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Row, Sql } from "./types";
 import { normalizeEmail } from "./users";
 import { ensureSchema } from "./schema";
-import { claimReference, findSpendableReference, insertPurchase, markReferenceRefused } from "./purchases";
+import { claimReference, claimBoundReference, bindReferenceToSubscription, findReferenceBoundToSubscription, findSpendableReference, insertPurchase, markReferenceRefused } from "./purchases";
 import { verifyAllowlistedPurchase } from "./prices";
 
 /**
@@ -60,7 +60,21 @@ import { verifyAllowlistedPurchase } from "./prices";
  *     "paid"` (never `no_payment_required` — a $0 session is not a purchase)
  *     and be a subscription checkout, and every price the session names must
  *     be on the price allowlist (prices.ts) with the allowlisted amount and
- *     currency. The grant lands on the REFERENCE'S account — the payer's
+ *     currency. A session that names NO price cannot grant — but that is the
+ *     REAL payload shape (a genuine `checkout.session.completed` carries no
+ *     `line_items`, and the app holds no Stripe API key to fetch them), so a
+ *     price-less paid session BINDS its verified reference to the session's
+ *     subscription instead (finding 3(a), 2026-11-25) and the grant moves to
+ *     the subscription's first invoice whose line-item prices pass the
+ *     allowlist; the reference is claimed only when that invoice grants. And
+ *     because Stripe does not order the invoice against the checkout, a bind
+ *     also RE-APPLIES any invoice for the same subscription that was already
+ *     delivered and recorded un-granted — through the same invoice grant path,
+ *     same allowlist, same single-use claim — so the buyer has Pro the moment
+ *     the bind lands instead of waiting for the next renewal (option A of the
+ *     invoice-before-checkout proposal, 2026-11-25; the note
+ *     `first_payment_at_bind` marks a bind that granted this way). The
+ *     grant lands on the REFERENCE'S account — the payer's
  *     email plays no part anywhere in this path, and no account is ever
  *     provisioned from an email (a buyer who never signed in gets no
  *     automatic Pro; the upgrade flow requires sign-in first). The event's
@@ -71,7 +85,10 @@ import { verifyAllowlistedPurchase } from "./prices";
  *     charging subscription; the boolean entitlement is unchanged, the
  *     duplicate is logged for a dashboard refund).
  *   - invoice.paid / invoice.payment_succeeded → is_pro = true, matched by the
- *     account's STORED `stripe_subscription_id` — never by email — and only
+ *     account's STORED `stripe_subscription_id` — never by email — or, for the
+ *     subscription a bound reference is still waiting on, by that binding
+ *     (finding 3(a): the real checkout payload named no price, so the invoice
+ *     — whose lines carry the price ids — is the grant), and only
  *     for invoices with `amount_paid > 0`, a `paid` status, a `usd` currency
  *     and a line-item price on the allowlist. An invoice whose subscription
  *     matches no account is recorded and refused: no grant, no provisioning.
@@ -211,6 +228,8 @@ export type StripeEventNote =
   | "expired_purchase_reference"
   | "used_purchase_reference"
   | "refused_purchase_reference"
+  | "reference_bound_awaiting_price"
+  | "first_payment_at_bind"
   | "price_not_allowlisted"
   | "unpaid_invoice"
   | "non_usd_invoice"
@@ -477,6 +496,12 @@ async function namedRevocationIsStale(
  * this both the idempotency record and the ordering state: the guard queries
  * above read the same rows. `on conflict do nothing` keeps a concurrent
  * redelivery from failing the insert.
+ *
+ * `payload` is optional and used ONLY by the paid-invoice grant path (option A,
+ * invoice-before-checkout): the stored object is what lets a later bind
+ * re-apply an invoice that was delivered before it — the app holds no Stripe
+ * API key, so the record IS the invoice's price evidence. Every other path
+ * records without a payload, and those rows stay invisible to the catch-up.
  */
 async function recordStripeEvent(
   db: Sql,
@@ -484,11 +509,12 @@ async function recordStripeEvent(
   type: string,
   anchors: EventAnchors,
   created: number | null,
+  payload?: Record<string, unknown> | null,
 ): Promise<void> {
   if (!eventId) return;
   await db<Row>`
-    insert into stripe_events (event_id, type, customer_id, subscription_id, email, event_created)
-    values (${eventId}, ${type}, ${anchors.customerId || null}, ${anchors.subscriptionId || null}, ${anchors.email || null}, ${created})
+    insert into stripe_events (event_id, type, customer_id, subscription_id, email, event_created, payload)
+    values (${eventId}, ${type}, ${anchors.customerId || null}, ${anchors.subscriptionId || null}, ${anchors.email || null}, ${created}, ${payload ? JSON.stringify(payload) : null})
     on conflict (event_id) do nothing
   `;
 }
@@ -639,8 +665,9 @@ async function refuseGrant(
   anchors: EventAnchors,
   created: number | null,
   note: StripeEventNote,
+  payload?: Record<string, unknown> | null,
 ): Promise<StripeEventResult> {
-  await recordStripeEvent(db, eventId, type, anchors, created);
+  await recordStripeEvent(db, eventId, type, anchors, created, payload);
   return { ok: true, applied: false, matched: 0, note };
 }
 
@@ -715,7 +742,13 @@ function eventCurrency(object: Record<string, unknown>): string {
  *      bound to an account (absent/unknown/expired/used → record, refuse);
  *   4. every price the session names is on the allowlist, with the allowlisted
  *      amount and currency (an unconfigured/placeholder allowlist refuses
- *      EVERY grant — the brief's rule that must not be broken);
+ *      EVERY grant — the brief's rule that must not be broken). A session that
+ *      names NO price is the REAL payload shape (a genuine
+ *      checkout.session.completed carries no line_items and the app holds no
+ *      Stripe API key to fetch them), so it cannot grant here either — instead
+ *      its verified reference is BOUND to the session's subscription
+ *      (finding 3(a)) and the grant moves to the subscription's first
+ *      allowlisted invoice, whose line items carry the price ids;
  *   5. the ordering guard (a recorded revocation not older than this event
  *      blocks it), the duplicate-subscription detection (finding 2), then the
  *      grant on the reference's account, the single-use claim of the
@@ -795,8 +828,53 @@ async function applyCheckoutGrant(
   // the purchase they asked for. Misuse stays bounded by the single-use claim
   // (claimReference) and the reference expiry — one live purchase is still one
   // reference.
+  //
+  // An EMPTY price list is not a refusal (finding 3(a), 2026-11-25): a real
+  // checkout.session.completed payload carries no `line_items` and no
+  // `display_items` — the endpoint cannot expand them and the app holds no
+  // Stripe API key to fetch them — so the previous "no price id on the
+  // payment" refusal fired on every genuine paid checkout and the buyer got
+  // nothing (LB-12). Neither is it a licence to grant: no price, no grant.
+  // What the session does prove is the verified reference, so the reference is
+  // BOUND to the subscription this session created, and the grant happens on
+  // the subscription's first invoice — the payload that actually carries the
+  // price ids on its line items — through the same allowlist below. The bind
+  // claims nothing: the reference stays spendable until an invoice grants, so
+  // a foreign payment bound in between costs the buyer nothing (its invoice is
+  // refused on the price, and the next real checkout re-binds over the stale
+  // pointer). Fail-closed is intact: with no invoice, there is no grant.
+  const priceIds = checkoutPriceIds(object);
+  if (priceIds.length === 0) {
+    const bound = await bindReferenceToSubscription(
+      db,
+      referenceId,
+      checkoutSubscriptionId,
+      typeof object.id === "string" ? object.id : "",
+    );
+    if (!bound) {
+      // The reference stopped being spendable between the lookup and the bind
+      // (a concurrent delivery spent or expired it) — nothing left to bind.
+      return refuseGrant(db, eventId, type, anchors, created, "used_purchase_reference");
+    }
+    // Option A catch-up (invoice-before-checkout proposal 2026-11-25): the
+    // subscription's first invoice may already have been delivered — Stripe
+    // does not order `invoice.paid` against `checkout.session.completed` — and
+    // until now it granted nothing and the buyer waited for the next renewal.
+    // Re-apply any recorded-but-ungranted invoice for THIS subscription through
+    // the ordinary invoice grant path (same allowlist, same single-use claim),
+    // then record the bind. The checkout event is recorded LAST on purpose: a
+    // crash after the bind but before the record leaves the delivery
+    // unrecorded, so Stripe's retry re-binds (the reference is still `issued`)
+    // and re-runs the catch-up, which skips already-granted invoices.
+    const caughtUp = await catchUpInvoicesDeliveredEarly(db, checkoutSubscriptionId);
+    await recordStripeEvent(db, eventId, type, anchors, created);
+    if (caughtUp.applied) {
+      return { ok: true, applied: true, matched: caughtUp.matched, note: "first_payment_at_bind" };
+    }
+    return { ok: true, applied: false, matched: 0, note: "reference_bound_awaiting_price" };
+  }
   const priceCheck = verifyAllowlistedPurchase({
-    priceIds: checkoutPriceIds(object),
+    priceIds,
     amount: sessionAmountTotal(object),
     currency: eventCurrency(object),
   });
@@ -869,7 +947,8 @@ function checkoutAnchors(object: Record<string, unknown>, subscriptionId: string
 
 /**
  * The invoice grant path (D3): the account comes from the STORED
- * `stripe_subscription_id`, never from an email, and every invoice must prove
+ * `stripe_subscription_id` (or the checkout-time reference binding, below),
+ * never from an email, and every invoice must prove
  * money moved (`amount_paid > 0`, status `paid`, `usd`) and name only
  * allowlisted prices. No account is provisioned here: an invoice whose
  * subscription anchors to no account is recorded and refused.
@@ -895,17 +974,17 @@ async function applyInvoiceGrant(
   if (invoiceStatus !== "paid") {
     // Strict (design step 9): an absent status cannot prove the invoice was
     // paid, and anything other than `paid` is not money in the door.
-    return refuseGrant(db, eventId, type, anchors, created, "unpaid_invoice");
+    return refuseGrant(db, eventId, type, anchors, created, "unpaid_invoice", object);
   }
   const amountPaid =
     typeof object.amount_paid === "number" && Number.isFinite(object.amount_paid)
       ? object.amount_paid
       : null;
   if (amountPaid === null || amountPaid <= 0) {
-    return refuseGrant(db, eventId, type, anchors, created, "unpaid_invoice");
+    return refuseGrant(db, eventId, type, anchors, created, "unpaid_invoice", object);
   }
   if (eventCurrency(object) !== "usd") {
-    return refuseGrant(db, eventId, type, anchors, created, "non_usd_invoice");
+    return refuseGrant(db, eventId, type, anchors, created, "non_usd_invoice", object);
   }
   const priceCheck = verifyAllowlistedPurchase({
     priceIds: invoicePriceIds(object),
@@ -917,18 +996,30 @@ async function applyInvoiceGrant(
       `[copyshelf] Stripe webhook REFUSED an invoice grant: ${priceCheck.reason}. ` +
         `Only the allowlisted CopyShelf Pro prices grant Pro — nothing was applied.`,
     );
-    return refuseGrant(db, eventId, type, anchors, created, "price_not_allowlisted");
+    return refuseGrant(db, eventId, type, anchors, created, "price_not_allowlisted", object);
   }
 
   if (await grantIsStale(db, anchors, created)) {
-    return refuseGrant(db, eventId, type, anchors, created, "stale_grant");
+    return refuseGrant(db, eventId, type, anchors, created, "stale_grant", object);
   }
 
-  // Match the account by the stored subscription id — never by email.
-  const candidates = await db<Row>`
-    select id from users where stripe_subscription_id = ${invoiceSubscription}
-  `;
-  let accountId = candidates[0] ? String(candidates[0].id) : null;
+  // Match the account. FIRST tier (finding 3(a), 2026-11-25): the checkout
+  // that bought THIS subscription carried a verified reference and — the real
+  // Checkout payload naming no price — could only BIND it; the invoice is the
+  // payload that carries the price ids, so its grant lands on the bound
+  // reference's account and claims that reference. A subscription bound to
+  // nothing falls through to the older tiers — the stored subscription id
+  // (a grant already recorded) and the purchases ownership record — which is
+  // the whole renewal path. Never by email.
+  const bound = await findReferenceBoundToSubscription(db, invoiceSubscription);
+  const boundReferenceId = bound ? bound.id : null;
+  let accountId = bound ? bound.accountId : null;
+  if (!accountId) {
+    const candidates = await db<Row>`
+      select id from users where stripe_subscription_id = ${invoiceSubscription}
+    `;
+    accountId = candidates[0] ? String(candidates[0].id) : null;
+  }
   if (!accountId) {
     // The stored id was retired (a later subscription replaced it, or deleting
     // the stored subscription retired it) — but the subscription itself may
@@ -949,7 +1040,7 @@ async function applyInvoiceGrant(
     console.error(
       `[copyshelf] Stripe webhook recorded a PAID invoice for subscription ${invoiceSubscription} but NO account holds that subscription id — nothing was granted. If this is a real CopyShelf customer, their account is missing its Stripe subscription id.`,
     );
-    return refuseGrant(db, eventId, type, anchors, created, "unmatched_invoice");
+    return refuseGrant(db, eventId, type, anchors, created, "unmatched_invoice", object);
   }
 
   // Same duplicate-subscription detection as the checkout path (finding 2):
@@ -957,6 +1048,25 @@ async function applyInvoiceGrant(
   // but a missed-checkout invoice for a SECOND subscription does.
   const duplicateInvoiceSubscription = await hasOtherActiveGrant(db, anchors, invoiceSubscription);
   const granted = await grantProByAccount(db, accountId, anchors.customerId, invoiceSubscription);
+
+  // The single-use claim of the reference the checkout bound to this
+  // subscription (finding 3(a)): the FIRST invoice event to arrive and pass
+  // the allowlist claims it and records the payment as the subscription's
+  // first payment. Stripe sends both invoice.paid and invoice.payment_succeeded
+  // for the same first payment, so a sibling delivery finds nothing left to
+  // claim and re-grants the same account as a plain renewal — the boolean is
+  // idempotent and each event keeps its own purchases row, as before.
+  let kind: "first_payment" | "renewal" = "renewal";
+  if (boundReferenceId) {
+    const claimed = await claimBoundReference(db, boundReferenceId);
+    if (claimed) kind = "first_payment";
+    else {
+      console.error(
+        `[copyshelf] Stripe webhook granted an invoice through a purchase reference that a SECOND delivery also spent on subscription ${invoiceSubscription} — the entitlement is one boolean, but refund whichever payment is the duplicate in the Stripe dashboard.`,
+      );
+    }
+  }
+
   await insertPurchase(db, {
     accountId,
     eventId,
@@ -967,13 +1077,95 @@ async function applyInvoiceGrant(
     priceId: priceCheck.priceId,
     amountPaid,
     currency: eventCurrency(object),
-    kind: "renewal",
+    kind,
     createdSeconds: created,
   });
-  await recordStripeEvent(db, eventId, type, anchors, created);
+  await recordStripeEvent(db, eventId, type, anchors, created, object);
   return duplicateInvoiceSubscription
     ? { ok: true, applied: true, matched: granted.length, note: "duplicate_subscription_grant" }
     : { ok: true, applied: true, matched: granted.length };
+}
+
+/**
+ * The bind-time catch-up (option A, invoice-before-checkout proposal
+ * 2026-11-25): a subscription's first invoice can be delivered BEFORE the
+ * `checkout.session.completed` that binds its reference — Stripe does not
+ * order the two — and until this change such an invoice granted nothing
+ * (`unmatched_invoice`), so the buyer waited for the NEXT invoice, up to a
+ * month away.
+ *
+ * When the bind path has just bound a spendable reference to subscription S,
+ * this re-applies every invoice for S that was already recorded but never
+ * granted, OLDEST first, through `applyInvoiceGrant` itself — the SAME grant,
+ * allowlist, single-use claim and purchases record the normal order uses. No
+ * new grant path exists: the catch-up is the ordinary invoice grant running a
+ * second time over a stored payload.
+ *
+ * Why this is safe:
+ *   - The payload comes from the event log (`stripe_events.payload`, stored by
+ *     the invoice path only), because the app holds no Stripe API key to fetch
+ *     the invoice from Stripe. Rows recorded before this change (no payload)
+ *     and rows of other types are invisible here — the manual-reconcile path
+ *     remains their backstop.
+ *   - An event that already granted is skipped (its purchases row exists), so
+ *     a re-bind or redelivery re-applies nothing.
+ *   - Everything re-verifies per row: the invoice must still say `paid`, carry
+ *     a positive `amount_paid`, be `usd`, and pass the SAME allowlist — a
+ *     foreign-price invoice refuses again and leaves the just-bound reference
+ *     untouched (the buyer keeps a spendable reference for the purchase they
+ *     actually asked for). The ordering guard still applies: a recorded
+ *     revocation at or after the invoice's `created` blocks the grant.
+ *   - Idempotent with the normal order: whichever side runs first claims the
+ *     reference (`issued → paid`, one conditional update) and inserts the
+ *     purchase row (unique per event); the other side becomes a no-op.
+ *   - The bind event is recorded AFTER the catch-up, so a crash between bind
+ *     and record leaves the delivery unrecorded: Stripe's retry re-binds (the
+ *     reference is still `issued`) and re-runs the catch-up, which skips
+ *     already-granted invoices and converges.
+ */
+async function catchUpInvoicesDeliveredEarly(
+  db: Sql,
+  subscriptionId: string,
+): Promise<{ applied: boolean; matched: number }> {
+  if (!subscriptionId) return { applied: false, matched: 0 };
+  const stored = await db<Row>`
+    select event_id, type, event_created, payload
+      from stripe_events
+     where type in ('invoice.paid', 'invoice.payment_succeeded')
+       and subscription_id = ${subscriptionId}
+       and payload is not null
+     order by event_created asc nulls last, id asc
+  `;
+  let applied = false;
+  let matched = 0;
+  for (const row of stored) {
+    const eventId = typeof row.event_id === "string" ? row.event_id : "";
+    const type = typeof row.type === "string" ? row.type : "";
+    const payload = row.payload;
+    if (!eventId || !PAID_INVOICE_TYPES.has(type)) continue;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) continue;
+    // Skip an invoice that already granted: its purchase row is the durable
+    // "applied" marker, keyed by the event id.
+    const alreadyApplied = await db<Row>`
+      select id from purchases where stripe_event_id = ${eventId}
+    `;
+    if (alreadyApplied.length > 0) continue;
+    const result = await applyInvoiceGrant(
+      db,
+      type,
+      payload as Record<string, unknown>,
+      eventId,
+      toSeconds(row.event_created),
+    );
+    if (result.ok && result.applied) {
+      applied = true;
+      matched += result.matched;
+      console.log(
+        `[copyshelf] Stripe webhook caught up an invoice delivered before its bind: subscription ${subscriptionId} granted at bind time through the stored invoice ${eventId}.`,
+      );
+    }
+  }
+  return { applied, matched };
 }
 
 /**
@@ -1696,6 +1888,10 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
       console.error(
         `[copyshelf] Stripe webhook recorded a PAID subscription checkout whose purchase reference was already REFUSED — nothing was granted. If the buyer really paid, issue a fresh reference and reconcile manually.`,
       );
+    } else if (result.ok && result.note === "reference_bound_awaiting_price") {
+      console.log(
+        `[copyshelf] Stripe webhook BOUND a verified purchase reference to the subscription a paid checkout created — a real checkout.session.completed payload carries no line_items and the app holds no Stripe API key to fetch them, so the session alone cannot prove the price. No grant yet: Pro lands when the subscription's first invoice arrives and its line-item price passes the allowlist.`,
+      );
     } else if (result.ok && result.note === "price_not_allowlisted") {
       console.error(
         `[copyshelf] Stripe webhook REFUSED a grant because the payment named a price, amount or currency outside the CopyShelf Pro allowlist (or the allowlist is unconfigured) — nothing was applied, the event is on record. Another business's events must stay inert; if this IS a CopyShelf sale, fix the allowlist (prices.ts) before reconciling.`,
@@ -1711,6 +1907,10 @@ export async function handleStripeWebhookRequest(req: Request): Promise<Response
     } else if (result.ok && result.note === "unmatched_invoice") {
       console.error(
         `[copyshelf] Stripe webhook recorded a PAID invoice for a subscription NO account holds — nothing was granted (no email matching under D3). If this is a real customer, their account is missing the subscription id.`,
+      );
+    } else if (result.ok && result.note === "first_payment_at_bind") {
+      console.log(
+        `[copyshelf] Stripe webhook bound a checkout reference and CAUGHT UP an invoice that was delivered before the bind — the subscription's first payment granted Pro at bind time and claimed the reference (first_payment). The normal order (bind first, invoice second) would have produced the same state.`,
       );
     } else if (result.ok && result.note === "duplicate_subscription_grant") {
       console.error(

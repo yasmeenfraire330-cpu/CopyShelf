@@ -18,6 +18,10 @@ import { withSecurityHeaders } from "./src/lib/security-headers";
 // dir silently move the site off :3000 (or onto loopback) and break the public URL.
 const PORT = 3000;
 const HOST = "0.0.0.0";
+// The port the running server actually binds. startServer() sets it before
+// binding; the default stays the pinned 3000, and only an explicit in-code
+// argument (the preview entrypoint) may move it — never an env var.
+let activePort = PORT;
 /**
  * Seconds a connection may go without bytes in either direction before Bun closes
  * it. Bun's default is 10, and it counts a request whose handler is still running
@@ -50,7 +54,7 @@ const getSsrHandler = async (): Promise<SsrHandler> => {
 // the loop waits for the socket to actually release before we bind.
 const freePort =
   `for _ in $(seq 1 25); do ` +
-  `pids=$(lsof -t -iTCP:${String(PORT)} -sTCP:LISTEN 2>/dev/null || true); ` +
+  `pids=$(lsof -t -iTCP:${String(activePort)} -sTCP:LISTEN 2>/dev/null || true); ` +
   `if [ -z "$pids" ]; then exit 0; fi; ` +
   `kill $pids 2>/dev/null || true; sleep 0.2; ` +
   `done`;
@@ -103,7 +107,7 @@ export const handleRequest = async (req: Request): Promise<Response> => {
 const takeOverPort = async (): Promise<void> => {
   await Bun.$`sudo sh -c ${freePort}`.quiet().nothrow();
   Bun.serve({
-    port: PORT,
+    port: activePort,
     hostname: HOST,
     idleTimeout: IDLE_TIMEOUT,
     fetch: handleRequest,
@@ -127,10 +131,20 @@ const bindRetryingRace = async (): Promise<void> => {
   await takeOverPort();
 };
 
-// Bind only when serve.ts IS the entry point (`bun run start` / publish). The
-// BUG-1 regression tests import the dispatch above, and a top-level bind would
-// let a test run take over port 3000 from the real server.
-if (import.meta.main) {
+// Start the server. Exported so the preview entrypoint (serve-preview.ts) can
+// run the exact same serving code after its startup guard passes; serve.ts
+// itself still binds only when it IS the entry point (`bun run start` /
+// publish) — the BUG-1 regression tests import the dispatch above, and a
+// top-level bind would let a test run take over port 3000 from the real server.
+// `options.port` is an explicit in-code override (default: the pinned 3000);
+// the preview passes its own port so a preview server can never take over the
+// published site's listener.
+export const startServer = async (options?: { port?: number }): Promise<void> => {
+  activePort = options?.port ?? PORT;
   await bindRetryingRace();
-  console.log(`team-site serving on http://${HOST}:${String(PORT)}`);
+  console.log(`team-site serving on http://${HOST}:${String(activePort)}`);
+};
+
+if (import.meta.main) {
+  await startServer();
 }
