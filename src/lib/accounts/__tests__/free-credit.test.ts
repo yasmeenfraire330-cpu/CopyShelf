@@ -46,7 +46,7 @@ beforeEach(() => {
 let emailCounter = 0;
 async function freshFreeAccount(): Promise<PublicUser> {
   emailCounter += 1;
-  const result = await signUpUser(fake.sql, {
+  const result = await signUpUser(fake.sql, { acceptedTerms: true,
     email: `free-${String(emailCounter)}@example.com`,
     password: PASSWORD,
   });

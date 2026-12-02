@@ -1,4 +1,5 @@
 import type { CopyBlocks } from "~/lib/tones";
+import type { RequestLogger } from "~/lib/request-log";
 
 /**
  * Generation validation core — pure, server-safe logic with no model, database
@@ -1573,7 +1574,12 @@ export async function runGenerationAttempts(args: {
   call: (userMessage: string) => Promise<ModelReply>;
   /** Runs only for copy that passed both gates (storage/counter accounting). */
   onSave?: (copy: CopyBlocks) => unknown;
+  log?: RequestLogger;
 }): Promise<AttemptOutcome> {
+  const warn = (message: string) => {
+    if (args.log) args.log.warn(message);
+    else console.warn(message);
+  };
   let userMessage = args.baseMessage;
   let lastReason: "format" | "facts" = "format";
   let lastProblem = "";
@@ -1597,7 +1603,7 @@ export async function runGenerationAttempts(args: {
       }
       lastReason = "facts";
       lastProblem = describeViolations(unsupported);
-      console.warn(
+      warn(
         `[copyshelf] attempt ${String(attempt)} rejected (fact check): ${lastProblem}`,
       );
       userMessage = `${args.baseMessage}\n\nYour previous reply was rejected by the fact check (${lastProblem}). Remove every claim that is not supported by the merchant's notes — use only what the notes state, and stay general and honest where the notes are thin rather than inventing detail. ${FORMAT_REQUIREMENTS}`;
@@ -1606,7 +1612,7 @@ export async function runGenerationAttempts(args: {
 
     lastReason = "format";
     lastProblem = parsed.problem;
-    console.warn(
+    warn(
       `[copyshelf] attempt ${String(attempt)} rejected: ${parsed.problem}`,
     );
     // One clean retry with the requirements restated, rather than shipping
@@ -1621,7 +1627,7 @@ export async function runGenerationAttempts(args: {
   // fact-check regression): only if this attempt also fails does the user get
   // the refusal message. onSave still runs only for copy that passed both
   // gates, so a last-resort rejection charges the merchant nothing.
-  console.warn(
+  warn(
     "[copyshelf] both attempts rejected — trying the plain-restatement last resort",
   );
   const lastReply = await args.call(
@@ -1643,13 +1649,13 @@ export async function runGenerationAttempts(args: {
       }
       lastReason = "facts";
       lastProblem = describeViolations(unsupported);
-      console.warn(
+      warn(
         `[copyshelf] last resort rejected (fact check): ${lastProblem}`,
       );
     } else {
       lastReason = "format";
       lastProblem = lastParsed.problem;
-      console.warn(
+      warn(
         `[copyshelf] last resort rejected: ${lastParsed.problem}`,
       );
     }

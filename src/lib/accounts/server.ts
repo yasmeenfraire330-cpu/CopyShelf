@@ -32,6 +32,7 @@ import {
   checkResetRequestAllowed,
   recordResetRequest,
 } from "~/lib/accounts/reset-guard";
+import { beginRequest, type RequestLogger } from "~/lib/request-log";
 
 /**
  * The account surface for the app: signUp, signIn, signOut and currentUser.
@@ -72,22 +73,24 @@ const COOKIE_OPTIONS: AuthCookieOptions = {
   maxAge: SESSION_TTL_SECONDS,
 };
 
-async function readSessionCookie(): Promise<string | null> {
+async function readSessionCookie(log?: RequestLogger): Promise<string | null> {
   try {
     const { getCookie } = await import("@tanstack/react-start/server");
     return getCookie(SESSION_COOKIE) ?? null;
   } catch (error) {
-    console.error("[copyshelf] could not read session cookie", error);
+    if (log) log.error("could not read session cookie", error);
+    else console.error("[copyshelf] could not read session cookie", error);
     return null;
   }
 }
 
-async function writeSessionCookie(token: string): Promise<void> {
+async function writeSessionCookie(token: string, log?: RequestLogger): Promise<void> {
   try {
     const { setCookie } = await import("@tanstack/react-start/server");
     setCookie(SESSION_COOKIE, token, COOKIE_OPTIONS);
   } catch (error) {
-    console.error("[copyshelf] could not set session cookie", error);
+    if (log) log.error("could not set session cookie", error);
+    else console.error("[copyshelf] could not set session cookie", error);
   }
 }
 
@@ -108,39 +111,51 @@ async function clearSessionCookie(): Promise<void> {
  * rather than an error, so the public generator keeps working exactly as it does
  * today. The IP limiter still covers that request.
  */
-export async function resolveSessionUser(): Promise<PublicUser | null> {
+export async function resolveSessionUser(log?: RequestLogger): Promise<PublicUser | null> {
   if (!isDatabaseConfigured()) return null;
-  const token = await readSessionCookie();
+  const token = await readSessionCookie(log);
   if (!token) return null;
 
   try {
     await ensureSchema(db);
     return await userForSessionToken(db, token);
   } catch (error) {
-    console.error("[copyshelf] could not resolve session", error);
+    if (log) log.error("could not resolve session", error);
+    else console.error("[copyshelf] could not resolve session", error);
     return null;
   }
 }
 
 /** Open a session for a freshly authenticated user and put the token in the cookie. */
-async function startSession(user: PublicUser): Promise<void> {
+async function startSession(user: PublicUser, log?: RequestLogger): Promise<void> {
   try {
     const { token } = await createSession(db, user.id);
-    await writeSessionCookie(token);
+    await writeSessionCookie(token, log);
   } catch (error) {
     // The account exists; only the session failed. Signing them in on the next
     // attempt is honest, and a technical message would help nobody.
-    console.error("[copyshelf] could not start session", error);
+    if (log) log.error("could not start session", error);
+    else console.error("[copyshelf] could not start session", error);
   }
 }
 
 type CredentialsInput = { email: string; password: string };
+type SignUpInput = CredentialsInput & { acceptedTerms: boolean };
 
 function coerceCredentials(data: unknown): CredentialsInput {
   const record = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
   return {
     email: typeof record.email === "string" ? record.email : "",
     password: typeof record.password === "string" ? record.password : "",
+  };
+}
+
+function coerceSignUpInput(data: unknown): SignUpInput {
+  return {
+    ...coerceCredentials(data),
+    acceptedTerms:
+      Boolean(data && typeof data === "object") &&
+      (data as Record<string, unknown>).acceptedTerms === true,
   };
 }
 
@@ -156,44 +171,58 @@ const unavailable = (): AuthResult => ({
  * stay covered by the per-email cap, and a shared "unknown" IP bucket could
  * lock innocent strangers to one another.
  */
-async function callerIp(): Promise<string | null> {
+async function callerIp(log?: RequestLogger): Promise<string | null> {
   try {
     const { getRequestIP } = await import("@tanstack/react-start/server");
     return getRequestIP({ xForwardedFor: true })?.trim() || null;
   } catch (error) {
-    console.error("[copyshelf] could not read caller address for the login guard", error);
+    if (log) log.error("could not read caller address for the login guard", error);
+    else console.error("[copyshelf] could not read caller address for the login guard", error);
     return null;
   }
 }
 
 export const signUp = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => coerceCredentials(data))
-  .handler(async ({ data }): Promise<AuthResult> => {
-    if (!isDatabaseConfigured()) return unavailable();
+  .inputValidator((data: unknown) => coerceSignUpInput(data))
+  .handler(async ({ data }) => {
+    const { requestId, log } = await beginRequest("signup");
+    const respond = (result: AuthResult): AuthResult & { requestId: string } => {
+      if (result.ok) log.info("signup completed", { outcome: "created", userId: result.user.id });
+      else log.warn("signup refused", { outcome: "refused", code: result.code });
+      return { ...result, requestId };
+    };
+
+    if (!data.acceptedTerms) {
+      return respond({ ok: false, code: "invalid_input", message: MESSAGES.termsRequired });
+    }
+    if (!isDatabaseConfigured()) return respond(unavailable());
 
     try {
       await ensureSchema(db);
     } catch (error) {
-      console.error("[copyshelf] sign-up: schema unavailable", error);
-      return unavailable();
+      log.error("signup schema unavailable", error);
+      return respond(unavailable());
     }
 
     // The per-IP spray cap on sign-up. Only failures (duplicate-email probes)
     // are recorded, and only against the IP — a failed sign-up must never be
     // able to lock sign-in for the email it named.
-    const ip = await callerIp();
-    const guard = await checkSignupIpAllowed(db, { ip });
+    const ip = await callerIp(log);
+    const guard = await checkSignupIpAllowed(db, { ip }, Date.now(), log);
     if (!guard.allowed) {
-      console.warn(
-        `[copyshelf] sign-up refused by login guard (scope=${guard.scope}, wait=${String(guard.retryAfterMinutes)}m)`,
-      );
-      return { ok: false, code: "rate_limited", message: loginLockMessage(guard) };
+      log.warn("signup refused by login guard", {
+        scope: guard.scope,
+        retryAfterMinutes: guard.retryAfterMinutes,
+      });
+      return respond({ ok: false, code: "rate_limited", message: loginLockMessage(guard) });
     }
 
-    const result = await signUpUser(db, data);
-    if (result.ok) await startSession(result.user);
-    else if (result.code === "email_taken") await recordSignupFailure(db, { ip });
-    return result;
+    const result = await signUpUser(db, data, log);
+    if (result.ok) await startSession(result.user, log);
+    else if (result.code === "email_taken") {
+      await recordSignupFailure(db, { ip }, Date.now(), log);
+    }
+    return respond(result);
   });
 
 export const signIn = createServerFn({ method: "POST" })

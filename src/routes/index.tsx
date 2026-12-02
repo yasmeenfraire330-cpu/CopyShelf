@@ -852,6 +852,9 @@ function Home() {
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Terms
             </a>
+            <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Support
+            </a>
             <a href="/brand" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Brand
             </a>
