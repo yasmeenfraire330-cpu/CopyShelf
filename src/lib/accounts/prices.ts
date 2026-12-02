@@ -22,9 +22,21 @@ export type AllowlistedPrice = {
 };
 
 export const COPY_SHELF_PRICES: Record<string, AllowlistedPrice> = {
-  // PLACEHOLDER — the owner supplies the two live price ids from the Payment Link.
-  price_PLACEHOLDER_MONTHLY: { product: "prod_PLACEHOLDER", amount: 1200, currency: "usd" },
-  price_PLACEHOLDER_YEARLY: { product: "prod_PLACEHOLDER", amount: 12000, currency: "usd" },
+  // The two live CopyShelf Pro prices. Verified 2026-11-23 against the Payment
+  // Links' own line items: the monthly link sells price_1UTROkRjuVQmoRtwbV74dppO
+  // at 1200 usd and the yearly link price_1UTROkRjuVQmoRtwcTMfvFr4 at 12000 usd,
+  // both on prod_VUQCFB6rHvr93u. Any other price — including every BrandBoost
+  // price on the same Stripe account — is not here and is therefore refused.
+  price_1UTROkRjuVQmoRtwbV74dppO: {
+    product: "prod_VUQCFB6rHvr93u",
+    amount: 1200,
+    currency: "usd",
+  },
+  price_1UTROkRjuVQmoRtwcTMfvFr4: {
+    product: "prod_VUQCFB6rHvr93u",
+    amount: 12000,
+    currency: "usd",
+  },
 };
 
 /**
