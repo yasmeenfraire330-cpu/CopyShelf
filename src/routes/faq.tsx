@@ -78,8 +78,7 @@ const FAQS: { question: string; answer: ReactNode }[] = [
           needed. CopyShelf Pro is <strong>$12/month</strong> (or $120/year — two months free) and
           adds a far higher allowance: 100 generations a day, against the free tier’s one generation
           per account. History is on every account — a free account keeps the one result it generated.{" "}
-          <strong>New Pro purchases are paused. You can still use the free tier.</strong> Checkout
-          normally runs on Stripe’s own hosted page, and you’re sent back to CopyShelf after paying.
+          Checkout runs on Stripe’s own hosted page, and you’re sent back to CopyShelf after paying.
         </p>
         <p className="mt-3">
           <a href="/#pricing" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">

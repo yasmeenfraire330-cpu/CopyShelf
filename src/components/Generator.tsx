@@ -154,8 +154,7 @@ function UpgradePanel({
         Your free generation is used.
       </p>
       <p className="mt-1 text-sm leading-relaxed text-emerald-900/90 dark:text-emerald-100/90">
-        You've used your one free generation. New Pro purchases are paused. You can still view your
-        saved result in History.
+        You've used your one free generation. You can still view your saved result in History.
       </p>
       <a
         href="/history"

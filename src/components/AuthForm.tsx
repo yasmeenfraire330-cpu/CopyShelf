@@ -60,8 +60,8 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
       </h1>
       <p className="mt-1.5 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
         {isSignup
-          ? "Your account is where the free credit lives — 1 free generation per account, and it keeps you signed in. Saved history is included on every account; Pro adds a higher daily allowance. New Pro purchases are paused right now."
-          : "Sign in to use your account and its free generation. Saved history is included on every account; Pro adds a higher daily allowance. New Pro purchases are paused right now."}
+          ? "Your account is where the free credit lives — 1 free generation per account, and it keeps you signed in. Saved history is included on every account; Pro adds a higher daily allowance."
+          : "Sign in to use your account and its free generation. Saved history is included on every account; Pro adds a higher daily allowance."}
       </p>
 
       <form onSubmit={(event) => void onSubmit(event)} className="mt-6 space-y-4">

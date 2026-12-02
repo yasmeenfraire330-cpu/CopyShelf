@@ -115,7 +115,7 @@ function TermsPage() {
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               CopyShelf Pro is $12 a month, or $120 a year (two months free). Pro
               raises your account to 100 generations a day, and history is on
-              every account. <strong>New Pro purchases are paused right now.</strong>{" "}
+              every account.{" "}
               Checkout runs on Stripe&apos;s own hosted page. You must be signed in
               before paying, so the purchase attaches to your account. One active
               Pro subscription per customer: if you already hold Pro, you will not
