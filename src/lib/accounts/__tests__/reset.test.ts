@@ -33,7 +33,7 @@ beforeEach(() => {
 async function seededAccount() {
   const fake = new FakeDb();
   await ensureSchema(fake.sql);
-  const created = await signUpUser(fake.sql, { email: EMAIL, password: OLD_PASSWORD });
+  const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: OLD_PASSWORD });
   if (!created.ok) throw new Error("test setup: sign-up failed");
   return { fake, userId: created.user.id };
 }

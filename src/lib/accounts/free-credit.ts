@@ -1,3 +1,4 @@
+import type { RequestLogger } from "~/lib/request-log";
 import type { Row, Sql } from "~/lib/accounts/types";
 import type { CopyBlocks, GenerationInput } from "~/lib/tones";
 
@@ -223,6 +224,7 @@ export async function settleFreeGeneration(
   db: Sql,
   claim: FreeCreditClaim,
   outcome: "success" | "failure",
+  log?: RequestLogger,
 ): Promise<boolean> {
   try {
     if (outcome === "success") {
@@ -242,7 +244,8 @@ export async function settleFreeGeneration(
     // Never turn a settle problem into a visitor-facing error: on failure the
     // claim surfaces as busy until the stale window reclaims it; on success
     // the saved generation row already records the spend.
-    console.error("[copyshelf] could not settle the free-generation claim", error);
+    if (log) log.error("could not settle the free-generation claim", error);
+    else console.error("[copyshelf] could not settle the free-generation claim", error);
     return false;
   }
 }
@@ -263,6 +266,7 @@ export async function settleFreeGeneration(
 export async function spendClaimIfHeld(
   db: Sql,
   claim: FreeCreditClaim,
+  log?: RequestLogger,
 ): Promise<boolean> {
   try {
     const rows = await db<Row>`
@@ -273,7 +277,8 @@ export async function spendClaimIfHeld(
     `;
     return rows.length > 0;
   } catch (error) {
-    console.error("[copyshelf] could not spend the free-generation claim", error);
+    if (log) log.error("could not spend the free-generation claim", error);
+    else console.error("[copyshelf] could not spend the free-generation claim", error);
     return false;
   }
 }
@@ -310,6 +315,7 @@ export async function spendAndSaveGeneration(
   userId: string,
   inputs: GenerationInput,
   outputs: CopyBlocks,
+  log?: RequestLogger,
 ): Promise<SpendAndSaveResult> {
   try {
     const rows = await db<Row>`
@@ -331,7 +337,8 @@ export async function spendAndSaveGeneration(
       ? { held: true, id: id === undefined ? null : String(id) }
       : { held: false };
   } catch (error) {
-    console.error(
+    if (log) log.error("could not spend the free credit and save the generation", error);
+    else console.error(
       "[copyshelf] could not spend the free credit and save the generation",
       error,
     );

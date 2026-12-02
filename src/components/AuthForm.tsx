@@ -11,6 +11,7 @@ import { signIn, signUp, currentUser } from "~/lib/accounts/server";
 export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -37,7 +38,7 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
     setError(null);
     try {
       const result = isSignup
-        ? await signUp({ data: { email, password } })
+        ? await signUp({ data: { email, password, acceptedTerms } })
         : await signIn({ data: { email, password } });
       if (result.ok) {
         // A full load, not a client navigation: the landing page reads the fresh
@@ -114,6 +115,32 @@ export function AuthForm({ mode }: { mode: "signin" | "signup" }) {
             </p>
           )}
         </div>
+
+        {isSignup && (
+          <div className="flex items-start gap-2.5">
+            <input
+              id="accept-terms"
+              name="acceptTerms"
+              type="checkbox"
+              required
+              checked={acceptedTerms}
+              onChange={(event) => setAcceptedTerms(event.target.checked)}
+              disabled={busy}
+              className="mt-1 h-4 w-4 shrink-0 accent-emerald-700"
+            />
+            <label htmlFor="accept-terms" className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">
+              I acknowledge and agree to the{" "}
+              <a href="/terms" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200">
+                Terms
+              </a>{" "}
+              and{" "}
+              <a href="/privacy" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200">
+                Privacy Policy
+              </a>
+              .
+            </label>
+          </div>
+        )}
 
         {error && (
           <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-500/10 dark:text-red-300">
