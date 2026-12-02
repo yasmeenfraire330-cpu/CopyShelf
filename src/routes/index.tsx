@@ -140,7 +140,7 @@ const HOME_FAQS = [
   {
     question: "What does Pro cost?",
     answer:
-      "$12 a month, or $120 a year (two months free). Pro raises your account to 100 generations a day. History is on every account: a free account keeps the one result it generated. New Pro purchases are paused right now.",
+      "$12 a month, or $120 a year (two months free). Pro raises your account to 100 generations a day. History is on every account: a free account keeps the one result it generated.",
   },
   {
     question: "Will it invent details about my product?",

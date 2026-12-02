@@ -38,7 +38,7 @@ export type BillingStatus = {
  * link would sell something the app cannot see — a real buyer could pay and
  * receive nothing.
  */
-export const CHECKOUT_PAUSED = true;
+export const CHECKOUT_PAUSED = false;
 
 let checkoutPausedForTests: boolean | null = null;
 
