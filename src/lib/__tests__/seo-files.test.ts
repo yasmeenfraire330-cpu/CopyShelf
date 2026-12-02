@@ -22,6 +22,7 @@ const SITEMAP_PATHS = [
   "/brand",
   "/privacy",
   "/terms",
+  "/support",
 ];
 
 const readPublicFile = (name: string): string =>
@@ -74,7 +75,7 @@ describe("public/sitemap.xml", () => {
     for (const entry of lastmods) {
       const value = entry.replace(/<\/?lastmod>/g, "");
       // Older pages keep 2026-11-06; pages added 28 Nov 2026 use that date.
-      expect(["2026-11-06", "2026-11-07", "2026-11-28"]).toContain(value);
+      expect(["2026-11-06", "2026-11-07", "2026-11-28", "2026-12-01"]).toContain(value);
       expect(Number.isNaN(Date.parse(value))).toBe(false);
     }
   });

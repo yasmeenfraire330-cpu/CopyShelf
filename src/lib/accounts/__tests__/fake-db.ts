@@ -106,6 +106,8 @@ export class FakeDb {
         password_hash: passwordHash,
         is_pro: false,
         created_at: new Date().toISOString(),
+        terms_accepted_at: values[2] == null ? null : String(values[2]),
+        terms_version: values[3] == null ? null : String(values[3]),
       };
       this.users.push(row);
       return [{ id: row.id, email: row.email, is_pro: false, created_at: row.created_at }];

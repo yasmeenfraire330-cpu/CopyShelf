@@ -17,7 +17,9 @@ const STATEMENTS: string[] = [
      email text not null,
      password_hash text not null,
      is_pro boolean not null default false,
-     created_at timestamptz not null default now()
+     created_at timestamptz not null default now(),
+     terms_accepted_at timestamptz,
+     terms_version text
    )`,
   // Email is normalised to lowercase before it is stored; the unique index on
   // lower(email) is the belt-and-braces guard so a casing slip can never create
@@ -26,6 +28,10 @@ const STATEMENTS: string[] = [
   // Adds the Pro flag to a users table created before it existed; a no-op when
   // the column is already there (either from the create above or a prior run).
   `alter table users add column if not exists is_pro boolean not null default false`,
+  // Nullable on existing accounts; every new signup writes both values atomically
+  // with the account row. Adding them rewrites no existing user data.
+  `alter table users add column if not exists terms_accepted_at timestamptz`,
+  `alter table users add column if not exists terms_version text`,
   // Links an account to the Stripe customer/subscription that paid for it, so
   // lifecycle events that carry no email (a real customer.subscription.deleted
   // event carries only the ids) can still find the account. Nullable: accounts

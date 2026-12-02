@@ -74,7 +74,7 @@ let userId: string;
 beforeEach(async () => {
   fake = new FakeDb();
   resetSchemaCache();
-  const created = await signUpUser(fake.sql, {
+  const created = await signUpUser(fake.sql, { acceptedTerms: true,
     email: EMAIL,
     password: PASSWORD,
   });

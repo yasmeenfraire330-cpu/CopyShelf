@@ -15,7 +15,7 @@ import {
 } from "../sessions";
 import type { AuthSuccess, PublicUser } from "../types";
 import type { GenerationInput } from "~/lib/tones";
-import { normalizeEmail, signInUser, signUpUser } from "../users";
+import { normalizeEmail, signInUser, signUpUser, TERMS_VERSION } from "../users";
 
 /**
  * Accounts-core test suite. Runs with `bun test` from the site root.
@@ -101,7 +101,7 @@ describe("password hashing", () => {
 
 describe("sign-up", () => {
   test("creates an account with a lowercase email and no plaintext password stored", async () => {
-    const result = await signUpUser(fake.sql, { email: `  ${EMAIL}  `, password: PASSWORD });
+    const result = await signUpUser(fake.sql, { acceptedTerms: true, email: `  ${EMAIL}  `, password: PASSWORD });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
 
@@ -113,13 +113,25 @@ describe("sign-up", () => {
     expect(JSON.stringify(fake.users)).not.toContain(PASSWORD);
     expect(JSON.stringify(result)).not.toContain(PASSWORD);
     expect(JSON.stringify(result)).not.toContain("password_hash");
+    expect(fake.users[0]?.terms_version).toBe(TERMS_VERSION);
+    expect(Number.isNaN(Date.parse(String(fake.users[0]?.terms_accepted_at)))).toBe(false);
+  });
+
+  test("refuses to create an account without terms acknowledgement", async () => {
+    const result = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("invalid_input");
+      expect(result.message).toContain("Terms and Privacy Policy");
+    }
+    expect(fake.users).toHaveLength(0);
   });
 
   test("rejects a duplicate email with a clear message", async () => {
-    const first = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const first = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     expect(first.ok).toBe(true);
 
-    const second = await signUpUser(fake.sql, { email: "merchant@example.com", password: "Another-Passw0rd" });
+    const second = await signUpUser(fake.sql, { acceptedTerms: true, email: "merchant@example.com", password: "Another-Passw0rd" });
     expect(second.ok).toBe(false);
     if (second.ok) return;
     expect(second.code).toBe("email_taken");
@@ -128,8 +140,8 @@ describe("sign-up", () => {
   });
 
   test("rejects a case-variant of an existing email", async () => {
-    await signUpUser(fake.sql, { email: "Merchant@Example.com", password: PASSWORD });
-    const variant = await signUpUser(fake.sql, { email: "MERCHANT@example.COM", password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: "Merchant@Example.com", password: PASSWORD });
+    const variant = await signUpUser(fake.sql, { acceptedTerms: true, email: "MERCHANT@example.COM", password: PASSWORD });
     expect(variant.ok).toBe(false);
     if (variant.ok) return;
     expect(variant.code).toBe("email_taken");
@@ -137,11 +149,11 @@ describe("sign-up", () => {
   });
 
   test("rejects a malformed email and a short password", async () => {
-    const badEmail = await signUpUser(fake.sql, { email: "not-an-email", password: PASSWORD });
+    const badEmail = await signUpUser(fake.sql, { acceptedTerms: true, email: "not-an-email", password: PASSWORD });
     expect(badEmail.ok).toBe(false);
     if (!badEmail.ok) expect(badEmail.code).toBe("invalid_input");
 
-    const shortPassword = await signUpUser(fake.sql, {
+    const shortPassword = await signUpUser(fake.sql, { acceptedTerms: true,
       email: EMAIL,
       password: "x".repeat(PASSWORD_MIN_LENGTH - 1),
     });
@@ -154,7 +166,7 @@ describe("sign-up", () => {
 
 describe("sign-in", () => {
   test("accepts the right password and hides the hash from the caller", async () => {
-    const created = (await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD })) as AuthSuccess;
+    const created = (await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD })) as AuthSuccess;
     expect(created.ok).toBe(true);
 
     const result = await signInUser(fake.sql, { email: "  MERCHANT@example.COM ", password: PASSWORD });
@@ -166,7 +178,7 @@ describe("sign-in", () => {
   });
 
   test("rejects a wrong password with the same message as an unknown email", async () => {
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
 
     const wrongPassword = await signInUser(fake.sql, { email: EMAIL, password: "Wrong-Passw0rd!" });
     const unknownEmail = await signInUser(fake.sql, { email: "nobody@example.com", password: PASSWORD });
@@ -182,7 +194,7 @@ describe("sign-in", () => {
 
 describe("sessions", () => {
   test("stores only a hash of the token, never the token itself", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     expect(created.ok).toBe(true);
     if (!created.ok) return;
 
@@ -195,7 +207,7 @@ describe("sessions", () => {
   });
 
   test("resolves the signed-in user for a live session", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
 
     const session = await createSession(fake.sql, created.user.id, ISO_NOW);
@@ -205,7 +217,7 @@ describe("sessions", () => {
   });
 
   test("rejects an expired session and deletes it", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
 
     const session = await createSession(fake.sql, created.user.id, ISO_NOW);
@@ -217,7 +229,7 @@ describe("sessions", () => {
   });
 
   test("sign-out invalidates the session immediately", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
 
     const session = await createSession(fake.sql, created.user.id, ISO_NOW);
@@ -234,7 +246,7 @@ describe("sessions", () => {
   });
 
   test("cleans up every expired session in one pass", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
 
     await createSession(fake.sql, created.user.id, ISO_NOW);
@@ -251,7 +263,7 @@ describe("free generation credit (read-only allowance)", () => {
   });
 
   test("a fresh free account is allowed its one credit; once a success exists it is used up", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
     const userId = created.user.id;
 
@@ -284,7 +296,7 @@ describe("free generation credit (read-only allowance)", () => {
   });
 
   test("a free account's credit counts generations ever, not per UTC day", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
     seedGenerations(fake, created.user.id, 1, ISO_NOW - DAY_MS);
 
@@ -299,8 +311,8 @@ describe("free generation credit (read-only allowance)", () => {
   });
 
   test("one account's usage does not count against another account", async () => {
-    const first = await signUpUser(fake.sql, { email: "a@example.com", password: PASSWORD });
-    const second = await signUpUser(fake.sql, { email: "b@example.com", password: PASSWORD });
+    const first = await signUpUser(fake.sql, { acceptedTerms: true, email: "a@example.com", password: PASSWORD });
+    const second = await signUpUser(fake.sql, { acceptedTerms: true, email: "b@example.com", password: PASSWORD });
     if (!first.ok || !second.ok) throw new Error("setup failed");
 
     seedGenerations(fake, first.user.id, 1, ISO_NOW);
@@ -324,7 +336,7 @@ describe("free generation credit (read-only allowance)", () => {
 
 describe("saving generations", () => {
   test("records inputs and outputs for the signed-in account", async () => {
-    const created = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    const created = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     if (!created.ok) throw new Error("setup failed");
 
     const outcome = await saveGeneration(fake.sql, created.user.id, sampleInput(), sampleOutputs());
@@ -344,8 +356,8 @@ describe("saving generations", () => {
   });
 
   test("history is scoped to one account", async () => {
-    const first = await signUpUser(fake.sql, { email: "a@example.com", password: PASSWORD });
-    const second = await signUpUser(fake.sql, { email: "b@example.com", password: PASSWORD });
+    const first = await signUpUser(fake.sql, { acceptedTerms: true, email: "a@example.com", password: PASSWORD });
+    const second = await signUpUser(fake.sql, { acceptedTerms: true, email: "b@example.com", password: PASSWORD });
     if (!first.ok || !second.ok) throw new Error("setup failed");
 
     await saveGeneration(fake.sql, first.user.id, sampleInput(), sampleOutputs());
@@ -370,6 +382,19 @@ describe("schema migration", () => {
     expect(ddl.some((statement) => statement.includes("create table if not exists users"))).toBe(true);
     expect(ddl.some((statement) => statement.includes("create table if not exists sessions"))).toBe(true);
     expect(ddl.some((statement) => statement.includes("create table if not exists generations"))).toBe(true);
+  });
+
+  test("adds nullable consent columns without changing existing users", () => {
+    expect(
+      SCHEMA_STATEMENTS.some((statement) =>
+        statement.includes("add column if not exists terms_accepted_at timestamptz"),
+      ),
+    ).toBe(true);
+    expect(
+      SCHEMA_STATEMENTS.some((statement) =>
+        statement.includes("add column if not exists terms_version text"),
+      ),
+    ).toBe(true);
   });
 
   test("the users table gains the Pro flag with a false default", () => {

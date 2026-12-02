@@ -135,12 +135,22 @@ async function startSession(user: PublicUser): Promise<void> {
 }
 
 type CredentialsInput = { email: string; password: string };
+type SignUpInput = CredentialsInput & { acceptedTerms: boolean };
 
 function coerceCredentials(data: unknown): CredentialsInput {
   const record = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
   return {
     email: typeof record.email === "string" ? record.email : "",
     password: typeof record.password === "string" ? record.password : "",
+  };
+}
+
+function coerceSignUpInput(data: unknown): SignUpInput {
+  return {
+    ...coerceCredentials(data),
+    acceptedTerms:
+      Boolean(data && typeof data === "object") &&
+      (data as Record<string, unknown>).acceptedTerms === true,
   };
 }
 
@@ -167,8 +177,11 @@ async function callerIp(): Promise<string | null> {
 }
 
 export const signUp = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => coerceCredentials(data))
+  .inputValidator((data: unknown) => coerceSignUpInput(data))
   .handler(async ({ data }): Promise<AuthResult> => {
+    if (!data.acceptedTerms) {
+      return { ok: false, code: "invalid_input", message: MESSAGES.termsRequired };
+    }
     if (!isDatabaseConfigured()) return unavailable();
 
     try {
