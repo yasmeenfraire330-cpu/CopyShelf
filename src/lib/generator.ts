@@ -32,6 +32,7 @@ import {
   type GenerationInput,
   type ToneId,
 } from "~/lib/tones";
+import { beginRequest, type RequestLogger } from "~/lib/request-log";
 
 /**
  * CopyShelf generation layer.
@@ -60,6 +61,7 @@ import {
 
 export type GenerationSuccess = {
   ok: true;
+  requestId?: string;
   copy: CopyBlocks;
   analysis: { model: string; attempts: number; descriptionWords: number };
 };
@@ -76,6 +78,7 @@ export type GenerationFailureCode =
 
 export type GenerationFailure = {
   ok: false;
+  requestId?: string;
   code: GenerationFailureCode;
   message: string;
   /**
@@ -223,6 +226,7 @@ async function callModel(args: {
   apiKey: string;
   model: string;
   userMessage: string;
+  log: RequestLogger;
 }): Promise<ModelReply> {
   const url = resolveChatUrl(args.endpoint);
   let response: Response;
@@ -246,6 +250,7 @@ async function callModel(args: {
     });
   } catch (error) {
     const name = error instanceof Error ? error.name : "Error";
+    args.log.error("model request could not complete", error, { stage: "fetch", errorName: name });
     if (name === "TimeoutError" || name === "AbortError") {
       return {
         error: "The writing service took too long to answer. Please try again.",
@@ -258,10 +263,10 @@ async function callModel(args: {
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    console.error(
-      `[copyshelf] model request failed: ${String(response.status)} ${detail.slice(0, 300)}`,
-    );
+    args.log.error("model provider returned an error", undefined, {
+      stage: "provider_response",
+      providerStatus: response.status,
+    });
     if (response.status === 401 || response.status === 403) {
       return {
         error:
@@ -283,7 +288,8 @@ async function callModel(args: {
   let payload: unknown;
   try {
     payload = await response.json();
-  } catch {
+  } catch (error) {
+    args.log.error("model provider reply was not readable JSON", error, { stage: "provider_json" });
     return {
       error:
         "The writing service sent something we couldn't read. Please try again.",
@@ -297,6 +303,7 @@ async function callModel(args: {
   const message = first?.message as { content?: unknown } | undefined;
   const content = typeof message?.content === "string" ? message.content : "";
   if (!content.trim()) {
+    args.log.error("model provider returned an empty reply", undefined, { stage: "provider_content" });
     return {
       error: "The writing service returned an empty reply. Please try again.",
     };
@@ -305,18 +312,17 @@ async function callModel(args: {
 }
 
 /** Set the wire status for refusals so bots and monitors see a real status code. */
-async function setRefusalStatus(status: number): Promise<void> {
+async function setRefusalStatus(status: number, log?: RequestLogger): Promise<void> {
   try {
     const { setResponseStatus } = await import("@tanstack/react-start/server");
     setResponseStatus(status);
   } catch (error) {
-    console.error("[copyshelf] could not set response status", error);
+    if (log) log.error("could not set response status", error);
+    else console.error("[copyshelf] could not set response status", error);
   }
 }
 
-export const generateCopy = createServerFn({ method: "POST" })
-  .inputValidator((data: unknown) => parseInput(data))
-  .handler(async ({ data }): Promise<GenerationResult> => {
+async function performGeneration(data: GenerationInput, log: RequestLogger): Promise<GenerationResult> {
     // Cost guard first: it must hold whether or not the model is reachable, and it
     // must never let a burst of requests through to the paid provider.
     //
@@ -325,10 +331,10 @@ export const generateCopy = createServerFn({ method: "POST" })
     // of a generation — nothing is metered per cookie, header or device.
     // Resolving the session is best-effort: no database or a bad cookie simply
     // means "anonymous", never an error for the visitor.
-    const account = isDatabaseConfigured() ? await resolveSessionUser() : null;
+    const account = isDatabaseConfigured() ? await resolveSessionUser(log) : null;
 
     if (!account) {
-      await setRefusalStatus(403);
+      await setRefusalStatus(403, log);
       return {
         ok: false,
         code: "signin_required",
@@ -340,10 +346,10 @@ export const generateCopy = createServerFn({ method: "POST" })
     // Pro alike — one account must not be able to spend the whole site's budget.
     const siteDecision = reserveSiteSlot();
     if (!siteDecision.allowed) {
-      console.warn(
+      log.warn(
         `[copyshelf] generation refused by site-wide limit (wait=${String(siteDecision.retryAfterMinutes)}m)`,
       );
-      await setRefusalStatus(429);
+      await setRefusalStatus(429, log);
       return {
         ok: false,
         code: "rate_limited",
@@ -362,8 +368,8 @@ export const generateCopy = createServerFn({ method: "POST" })
       // Refuse rather than uncap when the allowance can't be checked. For a
       // free account this is the credit look itself, so the server cannot say
       // whether the credit is there — unknown, never "released".
-      console.error("[copyshelf] could not check account allowance", error);
-      await setRefusalStatus(429);
+      log.error("[copyshelf] could not check account allowance", error);
+      await setRefusalStatus(429, log);
       return {
         ok: false,
         code: "rate_limited",
@@ -374,11 +380,11 @@ export const generateCopy = createServerFn({ method: "POST" })
     }
 
     if (!allowance.allowed) {
-      await setRefusalStatus(429);
+      await setRefusalStatus(429, log);
       // A free account whose generation is merely in flight gets the
       // try-again panel, not the upgrade panel — nothing is spent yet.
       if (allowance.reason === "free_credit_busy") {
-        console.warn(
+        log.warn(
           `[copyshelf] generation refused: free credit in use (${String(allowance.used)}/${String(allowance.cap)})`,
         );
         return {
@@ -388,7 +394,7 @@ export const generateCopy = createServerFn({ method: "POST" })
           freeCredit: "busy",
         };
       }
-      console.warn(
+      log.warn(
         `[copyshelf] generation refused: account allowance reached (${String(allowance.used)}/${String(allowance.cap)})`,
       );
       const refusal = accountCapFailure(allowance, account.isPro);
@@ -406,8 +412,8 @@ export const generateCopy = createServerFn({ method: "POST" })
       try {
         claim = await claimFreeGeneration(db, account.id);
       } catch (error) {
-        console.error("[copyshelf] could not claim the free generation credit", error);
-        await setRefusalStatus(429);
+        log.error("[copyshelf] could not claim the free generation credit", error);
+        await setRefusalStatus(429, log);
         return {
           ok: false,
           code: "rate_limited",
@@ -417,10 +423,10 @@ export const generateCopy = createServerFn({ method: "POST" })
         };
       }
       if (!claim.claimed) {
-        await setRefusalStatus(429);
+        await setRefusalStatus(429, log);
         if (claim.reason === "spent") {
-          console.warn(
-            `[copyshelf] generation refused: free credit already spent (${String(account.email)})`,
+          log.warn(
+            `[copyshelf] generation refused: free credit already spent (${String(account.id)})`,
           );
           return {
             ...accountCapFailure(
@@ -437,7 +443,7 @@ export const generateCopy = createServerFn({ method: "POST" })
             freeCredit: "spent",
           };
         }
-        console.warn("[copyshelf] generation refused: free credit in use");
+        log.warn("[copyshelf] generation refused: free credit in use");
         return {
           ok: false,
           code: "rate_limited",
@@ -467,7 +473,7 @@ export const generateCopy = createServerFn({ method: "POST" })
     try {
       if (!endpoint || !apiKey) {
         // Detail stays in the server log; the browser gets plain, non-technical wording.
-        console.error(
+        log.error(
           "[copyshelf] generate called without model credentials configured",
         );
         earlyFailure = {
@@ -488,12 +494,13 @@ export const generateCopy = createServerFn({ method: "POST" })
         // The save itself happens below, only after a free request's claim is
         // confirmed still held — see the late-settlement guard there.
         outcome = await runGenerationAttempts({
+          log,
           baseMessage,
           productName: data.productName,
           category: data.category || undefined,
           rawNotes: data.rawNotes,
           call: (userMessage) =>
-            callModel({ endpoint, apiKey, model, userMessage }),
+            callModel({ endpoint, apiKey, model, userMessage, log }),
         });
 
         if (outcome.ok) {
@@ -510,6 +517,7 @@ export const generateCopy = createServerFn({ method: "POST" })
               account.id,
               data,
               outcome.copy,
+              log,
             );
             if (!spent.held) {
               // The late-settlement guard. The statement affected zero rows:
@@ -520,8 +528,8 @@ export const generateCopy = createServerFn({ method: "POST" })
               // success must neither save a second row nor deliver copy as if
               // it had spent the credit. Fail closed — an error checking the
               // claim counts as not held.
-              console.warn(
-                `[copyshelf] late free generation refused: its claim was reclaimed while the model ran (${String(account.email)})`,
+              log.warn(
+                `[copyshelf] late free generation refused: its claim was reclaimed while the model ran (${String(account.id)})`,
               );
               lateInspectState = await inspectFreeCredit(db, account.id).catch(
                 () => null,
@@ -542,7 +550,7 @@ export const generateCopy = createServerFn({ method: "POST" })
             // Pro: no free claim to spend — save best-effort as before. The
             // save never throws: a storage problem must not cost the merchant
             // the copy that is already on its way to their screen.
-            await saveGeneration(db, account.id, data, outcome.copy);
+            await saveGeneration(db, account.id, data, outcome.copy, log);
           }
         }
       }
@@ -563,6 +571,7 @@ export const generateCopy = createServerFn({ method: "POST" })
           db,
           activeClaim,
           success ? "success" : "failure",
+          log,
         );
         if (!success) {
           if (lateGuardFired) {
@@ -615,4 +624,52 @@ export const generateCopy = createServerFn({ method: "POST" })
           : "The writing service had a problem, so nothing was generated. Please try again.",
       freeCredit: failureFreeCredit,
     };
+}
+
+export const generateCopy = createServerFn({ method: "POST" })
+  // Parse inside the handler so malformed requests also receive and log an ID.
+  .inputValidator((data: unknown) => data)
+  .handler(async ({ data: raw }): Promise<GenerationResult> => {
+    const { requestId, log } = await beginRequest("generation");
+    let data: GenerationInput;
+    try {
+      data = parseInput(raw);
+    } catch (error) {
+      log.warn("generation input refused", {
+        stage: "input_validation",
+        reason: error instanceof Error ? error.message : "invalid input",
+      });
+      await setRefusalStatus(400, log);
+      return {
+        ok: false,
+        code: "invalid_input",
+        message: error instanceof Error ? error.message : "Invalid request.",
+        requestId,
+      };
+    }
+
+    try {
+      const result = await performGeneration(data, log);
+      if (result.ok) {
+        log.info("generation completed", { outcome: "generated", attempts: result.analysis.attempts });
+      } else {
+        log.warn("generation refused", {
+          outcome: "refused",
+          code: result.code,
+          used: result.used,
+          cap: result.cap,
+          freeCredit: result.freeCredit,
+        });
+      }
+      return { ...result, requestId };
+    } catch (error) {
+      log.error("generation failed unexpectedly", error, { stage: "handler" });
+      await setRefusalStatus(500, log);
+      return {
+        ok: false,
+        code: "model_error",
+        message: "Something went wrong while writing your copy. Please try again in a moment.",
+        requestId,
+      };
+    }
   });

@@ -137,7 +137,7 @@ describe("per-IP spray cap", () => {
 
 describe("isolation from the sign-in guard", () => {
   test("reset requests never feed the sign-in cooldown or the sign-in IP cap", async () => {
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     // Saturate both reset caps from this address for this email.
     for (let i = 0; i < RESET_IP_MAX_REQUESTS; i += 1) {
       await requestOnce(`spray${String(i)}@example.com`, IP, NOW);
@@ -152,7 +152,7 @@ describe("isolation from the sign-in guard", () => {
   });
 
   test("sign-in rows never feed the reset caps", async () => {
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     // Five failed sign-ins (a full login-guard streak) and one success row.
     for (let i = 0; i < 5; i += 1) {
       fake.loginAttempts.push({ id: i, email: "reset-flood@example.com", ip: IP, success: false, attempted_at: new Date(NOW).toISOString(), kind: "signin" });
@@ -214,7 +214,7 @@ describe("recording", () => {
 
 describe("wired flow (exactly what the requestPasswordReset handler does)", () => {
   test("three requests mint tokens; the fourth answers the unified success and mints nothing", async () => {
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
 
     const attempt = async (now: number) => {
       const guard = await checkResetRequestAllowed(fake.sql, { email: EMAIL, ip: IP }, now);

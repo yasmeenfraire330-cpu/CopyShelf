@@ -33,7 +33,7 @@ beforeEach(() => {
 });
 
 async function signedUpUser(): Promise<PublicUser> {
-  const result = await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+  const result = await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
   if (!result.ok) throw new Error("sign-up failed in test setup");
   return result.user;
 }

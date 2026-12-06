@@ -1,4 +1,5 @@
 import type { CopyBlocks, GenerationInput } from "~/lib/tones";
+import type { RequestLogger } from "~/lib/request-log";
 import type { Row, Sql } from "~/lib/accounts/types";
 import { toIso } from "~/lib/accounts/types";
 
@@ -25,6 +26,7 @@ export async function saveGeneration(
   userId: string,
   inputs: GenerationInputs,
   outputs: GenerationOutputs,
+  log?: RequestLogger,
 ): Promise<SaveOutcome> {
   try {
     const rows = await db<Row>`
@@ -40,7 +42,8 @@ export async function saveGeneration(
     return { saved: true, id: id === undefined ? null : String(id) };
   } catch (error) {
     // Server-side only. The merchant keeps their copy either way.
-    console.error("[copyshelf] could not save generation for signed-in user", error);
+    if (log) log.error("could not save generation for signed-in user", error, { userId });
+    else console.error("[copyshelf] could not save generation for signed-in user", error);
     return { saved: false };
   }
 }

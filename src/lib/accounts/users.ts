@@ -1,5 +1,6 @@
 import { hashPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, verifyPassword } from "~/lib/accounts/password";
 import type { AuthFailure, AuthResult, PublicUser, Row, Sql } from "~/lib/accounts/types";
+import type { RequestLogger } from "~/lib/request-log";
 import { toIso } from "~/lib/accounts/types";
 
 /**
@@ -16,6 +17,8 @@ import { toIso } from "~/lib/accounts/types";
  */
 
 export const EMAIL_MAX_LENGTH = 254;
+/** Matches the Last updated date on /terms. */
+export const TERMS_VERSION = "2026-11-28";
 
 const DUPLICATE_KEY = "23505";
 
@@ -35,6 +38,7 @@ function failure(code: AuthFailure["code"], message: string): AuthFailure {
 
 export const MESSAGES = {
   invalidEmail: "That doesn't look like an email address. Check it and try again.",
+  termsRequired: "Please acknowledge and agree to the Terms and Privacy Policy before creating your account.",
   shortPassword: `Your password needs at least ${String(PASSWORD_MIN_LENGTH)} characters.`,
   longPassword: `Your password is too long — keep it under ${String(PASSWORD_MAX_LENGTH)} characters.`,
   emailTaken: "There's already an account with that email. Sign in instead, or use a different email.",
@@ -70,7 +74,7 @@ function decoyPasswordHash(): Promise<string> {
   return decoyHash;
 }
 
-export type Credentials = { email: unknown; password: unknown };
+export type Credentials = { email: unknown; password: unknown; acceptedTerms?: unknown };
 
 function checkCredentials(input: Credentials): AuthFailure | null {
   const email = normalizeEmail(input.email);
@@ -86,7 +90,8 @@ function checkCredentials(input: Credentials): AuthFailure | null {
  * Create an account. Rejects a duplicate email — including a differently-cased
  * variant of one — with a message the merchant can act on.
  */
-export async function signUpUser(db: Sql, input: Credentials): Promise<AuthResult> {
+export async function signUpUser(db: Sql, input: Credentials, log?: RequestLogger): Promise<AuthResult> {
+  if (input.acceptedTerms !== true) return failure("invalid_input", MESSAGES.termsRequired);
   const problem = checkCredentials(input);
   if (problem) return problem;
 
@@ -101,8 +106,8 @@ export async function signUpUser(db: Sql, input: Credentials): Promise<AuthResul
 
     const passwordHash = await hashPassword(password);
     const inserted = await db<Row>`
-      insert into users (email, password_hash)
-      values (${email}, ${passwordHash})
+      insert into users (email, password_hash, terms_accepted_at, terms_version)
+      values (${email}, ${passwordHash}, ${new Date().toISOString()}::timestamptz, ${TERMS_VERSION})
       returning id, email, is_pro, created_at
     `;
     const row = inserted[0];
@@ -110,7 +115,8 @@ export async function signUpUser(db: Sql, input: Credentials): Promise<AuthResul
     return { ok: true, user: publicUser(row) };
   } catch (error) {
     if (isDuplicateEmail(error)) return failure("email_taken", MESSAGES.emailTaken);
-    console.error("[copyshelf] sign-up failed", error);
+    if (log) log.error("signup account creation failed", error);
+    else console.error("[copyshelf] sign-up failed", error);
     return failure("server_error", MESSAGES.serverError);
   }
 }

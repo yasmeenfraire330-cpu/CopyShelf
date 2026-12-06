@@ -59,7 +59,7 @@ describe("per-email cooldown", () => {
   test("the refusal is identical for an address with an account and one without", async () => {
     // The guard never looks at the users table: even with every users query
     // failing, an account-holding address and an invented one lock the same way.
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     fake.failOn = /from users/;
     for (let i = 0; i < EMAIL_MAX_FAILURES; i += 1) await failOnce();
     for (let i = 0; i < EMAIL_MAX_FAILURES; i += 1) await failOnce("nobody@example.com");
@@ -91,7 +91,7 @@ describe("per-email cooldown", () => {
   });
 
   test("the cooldown expires on its own: after the window the email can sign in again", async () => {
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     for (let i = 0; i < EMAIL_MAX_FAILURES; i += 1) await failOnce();
 
     const stillLocked = await checkSignInAllowed(fake.sql, { email: EMAIL, ip: IP }, NOW + 10 * MINUTE);
@@ -106,7 +106,7 @@ describe("per-email cooldown", () => {
   });
 
   test("a successful sign-in clears that email's failure counter", async () => {
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
     for (let i = 0; i < EMAIL_MAX_FAILURES - 1; i += 1) await failOnce();
 
     // Success: the failure rows for this email are removed and a success row recorded.
@@ -249,7 +249,7 @@ describe("recording", () => {
 
 describe("wired flow", () => {
   test("five wrong passwords lock the email; the right password is refused until the window passes", async () => {
-    await signUpUser(fake.sql, { email: EMAIL, password: PASSWORD });
+    await signUpUser(fake.sql, { acceptedTerms: true, email: EMAIL, password: PASSWORD });
 
     // Exactly what the signIn handler does: guard, credential check, record.
     const attempt = async (password: string, now: number) => {

@@ -1,6 +1,7 @@
 import type { Sql } from "~/lib/accounts/types";
 import { toIso } from "~/lib/accounts/types";
 import { isValidEmail, normalizeEmail } from "~/lib/accounts/users";
+import type { RequestLogger } from "~/lib/request-log";
 
 /**
  * Login rate limiting for CopyShelf — brute-force protection that survives
@@ -144,6 +145,7 @@ export async function checkSignupIpAllowed(
   db: Sql,
   input: { ip: string | null },
   now: number = Date.now(),
+  log?: RequestLogger,
 ): Promise<LoginGuardDecision> {
   if (!input.ip) return { allowed: true };
   try {
@@ -165,7 +167,8 @@ export async function checkSignupIpAllowed(
     }
     return { allowed: true };
   } catch (error) {
-    console.error("[copyshelf] login guard could not count sign-up attempts — allowing the attempt", error);
+    if (log) log.error("login guard could not count signup attempts; allowing", error);
+    else console.error("[copyshelf] login guard could not count sign-up attempts — allowing the attempt", error);
     return { allowed: true };
   }
 }
@@ -177,6 +180,7 @@ async function writeAttempt(
   ip: string | null,
   success: boolean,
   now: number,
+  log?: RequestLogger,
 ): Promise<void> {
   const pruneCutoff = new Date(now - ATTEMPT_TTL_MS).toISOString();
   try {
@@ -191,7 +195,8 @@ async function writeAttempt(
       values (${email}, ${ip}, ${success}, ${new Date(now).toISOString()}::timestamptz)
     `;
   } catch (error) {
-    console.error("[copyshelf] could not record login attempt", error);
+    if (log) log.error("could not record login attempt", error);
+    else console.error("[copyshelf] could not record login attempt", error);
   }
 }
 
@@ -220,8 +225,9 @@ export async function recordSignupFailure(
   db: Sql,
   input: { ip: string | null },
   now: number = Date.now(),
+  log?: RequestLogger,
 ): Promise<void> {
-  await writeAttempt(db, "", input.ip, false, now);
+  await writeAttempt(db, "", input.ip, false, now, log);
 }
 
 /** Visitor-facing wording for a refusal. No account hint, no enforced numbers we don't keep. */
