@@ -419,6 +419,71 @@ describe("paid invoices", () => {
     expect(fake.purchases[0]?.kind).toBe("renewal");
   });
 
+  test("extracts current and legacy price ids from invoice lines", async () => {
+    const currentPriceId = "price_1UhIQpLthLGuGXfz4Hryk2F9";
+    setCopyShelfPricesForTests({
+      ...TEST_PRICES,
+      [currentPriceId]: { product: "prod_VijuQO63388iyC", amount: 1200, currency: "usd" },
+    });
+
+    // The line-item shape in production event evt_1UkN2FLthLGuGXfzXveg5ipi:
+    // current Stripe puts the id under pricing.price_details, with no price or
+    // price_id at the line's top level.
+    const currentLine = {
+      id: "il_current_stripe_shape",
+      amount: 1200,
+      object: "line_item",
+      parent: {},
+      period: { start: 1_700_000_000, end: 1_700_000_100 },
+      invoice: "in_current_stripe_shape",
+      pricing: { price_details: { price: currentPriceId } },
+      currency: "usd",
+      livemode: true,
+      quantity: 1,
+      subtotal: 1200,
+      description: "CopyShelf Pro",
+      discountable: false,
+    };
+    expect(currentLine).not.toHaveProperty("price");
+    expect(currentLine).not.toHaveProperty("price_id");
+
+    const cases = [
+      { line: currentLine, expectedPriceId: currentPriceId },
+      { line: { price: "price_test_monthly" }, expectedPriceId: "price_test_monthly" },
+      { line: { price: { id: "price_test_monthly" } }, expectedPriceId: "price_test_monthly" },
+      { line: { price_id: "price_test_monthly" }, expectedPriceId: "price_test_monthly" },
+    ];
+
+    for (const [index, { line, expectedPriceId }] of cases.entries()) {
+      fake = new FakeDb();
+      seededAccount({ stripe_subscription_id: "sub_test_456" });
+      const result = await applyStripeEvent(fake.sql, {
+        id: `evt_inv_price_shape_${String(index)}`,
+        type: "invoice.paid",
+        created: 1_700_000_000,
+        data: {
+          object: {
+            object: "invoice",
+            id: `in_price_shape_${String(index)}`,
+            customer: "cus_test_123",
+            subscription: "sub_test_456",
+            status: "paid",
+            amount_paid: 1200,
+            currency: "usd",
+            lines: { data: [line] },
+          },
+        },
+      });
+
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.applied).toBe(true);
+      expect(fake.users[0]?.is_pro).toBe(true);
+      expect(fake.purchases).toHaveLength(1);
+      expect(fake.purchases[0]?.price_id).toBe(expectedPriceId);
+    }
+  });
+
   test("invoice.payment_succeeded is treated the same way (and works with no email at all)", async () => {
     seededAccount({ stripe_subscription_id: "sub_test_456" });
     const event = {

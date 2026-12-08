@@ -711,6 +711,14 @@ function collectPriceId(item: Record<string, unknown>, ids: string[]): void {
   }
   const priceId = item.price_id;
   if (typeof priceId === "string" && priceId.trim()) ids.push(priceId.trim());
+  const pricing = item.pricing;
+  if (pricing && typeof pricing === "object") {
+    const priceDetails = (pricing as { price_details?: unknown }).price_details;
+    if (priceDetails && typeof priceDetails === "object") {
+      const nestedPrice = (priceDetails as { price?: unknown }).price;
+      if (typeof nestedPrice === "string" && nestedPrice.trim()) ids.push(nestedPrice.trim());
+    }
+  }
 }
 
 /** The session's `amount_total` in minor units, or null when absent/unreadable. */
