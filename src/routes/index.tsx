@@ -135,7 +135,7 @@ const HOME_FAQS = [
   {
     question: "Do I need an account?",
     answer:
-      "No. CopyShelf generates on an account: sign in or create a free account and your account gets 1 free generation per account — no card needed.",
+      "Yes — generation and saved history live on an account. Sign in or create a free account to use your 1 free generation per account — no card needed.",
   },
   {
     question: "What does Pro cost?",
