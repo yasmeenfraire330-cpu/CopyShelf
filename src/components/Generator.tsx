@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { OutputCard, useCopyToClipboard } from "~/components/CopyControls";
 import { CheckoutButton } from "~/components/CheckoutButton";
 import { getBillingStatus, CHECKOUT_PAUSED } from "~/lib/billing";
+import { allowanceExhausted } from "~/lib/generation-allowance";
 import {
   DESCRIPTION_MAX_WORDS,
   DESCRIPTION_MIN_WORDS,
@@ -430,6 +431,11 @@ export function Generator() {
 
   const configured = status?.configured ?? false;
   const inputsDisabled = loading || status?.configured === false;
+  // A signed-in account with no allowance left cannot generate (free: 1 ever,
+  // Pro: 100/day). The server still enforces it; this stops the button from
+  // inviting a request that can only be refused.
+  const outOfAllowance = allowanceExhausted(usage);
+  const generateDisabled = inputsDisabled || status === null || outOfAllowance;
 
   const success: GenerationSuccess | null =
     result && successMeta ? { ok: true, copy: result, analysis: successMeta } : null;
@@ -613,7 +619,8 @@ export function Generator() {
 
           <button
             type="submit"
-            disabled={inputsDisabled || status === null}
+            disabled={generateDisabled}
+            aria-disabled={generateDisabled}
             className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
           >
             {loading ? (
