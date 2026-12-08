@@ -80,6 +80,20 @@ function SupportPage() {
         </section>
 
         <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
+          <h2 className="text-lg font-semibold">Billing and refunds</h2>
+          <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+            For how cancellations and refunds work, see{" "}
+            <a
+              href="/refunds"
+              className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300 dark:hover:text-emerald-200"
+            >
+              Refunds and cancellations
+            </a>
+            .
+          </p>
+        </section>
+
+        <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
           <h2 className="text-lg font-semibold">What to include in a report</h2>
           <ul className="mt-3 list-disc space-y-2 pl-5 text-[15px] leading-relaxed text-slate-700 marker:text-slate-500 dark:text-slate-300 dark:marker:text-slate-400">
             <li>The email address on your CopyShelf account.</li>
@@ -118,6 +132,9 @@ function SupportPage() {
             </a>
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Terms
+            </a>
+            <a href="/refunds" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Refunds
             </a>
             <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Support

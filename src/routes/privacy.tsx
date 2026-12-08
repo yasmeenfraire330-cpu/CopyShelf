@@ -164,6 +164,9 @@ function PrivacyPage() {
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Terms
             </a>
+            <a href="/refunds" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Refunds
+            </a>
             <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Support
             </a>

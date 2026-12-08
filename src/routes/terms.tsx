@@ -131,6 +131,10 @@ function TermsPage() {
               <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
                 support@getcopyshelf.com
               </a>
+              . See{" "}
+              <a href="/refunds" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
+                Refunds and cancellations
+              </a>
               .
             </p>
           </section>
@@ -186,6 +190,9 @@ function TermsPage() {
             </a>
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Terms
+            </a>
+            <a href="/refunds" className="transition hover:text-slate-700 dark:hover:text-slate-200">
+              Refunds
             </a>
             <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Support
