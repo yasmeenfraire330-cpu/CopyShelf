@@ -122,12 +122,16 @@ function TermsPage() {
               be offered a second checkout.
             </p>
             <p className="mt-3 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
-              Cancel any time by replying to your Stripe receipt email, or by
-              writing to{" "}
+              Cancel any time using{" "}
+              <a href="https://billing.stripe.com/p/login/9B600kese5HZ21z1vH4ko00" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
+                Manage or cancel Pro
+              </a>{" "}
+              in the Stripe billing portal. Pro stays active until the end of the current billing
+              period, then your account returns to the free tier. You can also write to{" "}
               <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
                 support@getcopyshelf.com
               </a>
-              . After cancellation your account returns to the free tier.
+              .
             </p>
           </section>
 

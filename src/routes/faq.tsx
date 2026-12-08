@@ -185,12 +185,16 @@ const FAQS: { question: string; answer: ReactNode }[] = [
     question: "How do I cancel CopyShelf Pro?",
     answer: (
       <p>
-        Billing and cancellation questions: email{" "}
+        <a href="https://billing.stripe.com/p/login/9B600kese5HZ21z1vH4ko00" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
+          Manage or cancel Pro
+        </a>{" "}
+        in the Stripe billing portal. Pro stays active until the end of the current billing period,
+        then your account returns to the free tier’s allowance of 1 free generation per account. You
+        can also email{" "}
         <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
           support@getcopyshelf.com
         </a>
-        , and the subscription is canceled — your account returns to the free tier’s allowance of
-        1 free generation per account.
+        .
       </p>
     ),
   },
