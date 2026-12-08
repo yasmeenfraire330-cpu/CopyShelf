@@ -953,7 +953,7 @@ function checkoutAnchors(object: Record<string, unknown>, subscriptionId: string
  * allowlisted prices. No account is provisioned here: an invoice whose
  * subscription anchors to no account is recorded and refused.
  */
-async function applyInvoiceGrant(
+export async function applyInvoiceGrant(
   db: Sql,
   type: string,
   object: Record<string, unknown>,

@@ -553,6 +553,19 @@ export class FakeDb {
       );
     }
 
+    if (text.startsWith("select event_id, type, event_created, payload from stripe_events where event_id = ?")) {
+      const eventId = String(values[0]);
+      return this.stripeEvents
+        .filter((row) => row.event_id === eventId)
+        .slice(0, 1)
+        .map((row) => ({
+          event_id: row.event_id,
+          type: row.type,
+          event_created: row.event_created,
+          payload: row.payload,
+        }));
+    }
+
     if (text.startsWith("select event_id, type, event_created, payload from stripe_events")) {
       // The bind-time catch-up (option A, invoice-before-checkout): the paid
       // invoices recorded for one subscription that carry their stored object —

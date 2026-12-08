@@ -169,7 +169,7 @@ describe("the price allowlist (D3 §3.3)", () => {
     ).toBe(false);
   });
 
-  test("the shipped map is CONFIGURED with the two verified live CopyShelf prices", () => {
+  test("the shipped map is CONFIGURED with the verified live CopyShelf prices", () => {
     // The constant as it ships. These are the ids the live Payment Links sell
     // (verified 2026-11-23 against their own line items) — if this test ever
     // fails, the allowlist has drifted from what Stripe actually charges.
@@ -178,8 +178,9 @@ describe("the price allowlist (D3 §3.3)", () => {
     expect(Object.keys(COPY_SHELF_PRICES).sort()).toEqual([
       "price_1UTROkRjuVQmoRtwbV74dppO",
       "price_1UTROkRjuVQmoRtwcTMfvFr4",
+      "price_1UhIQpLthLGuGXfz4Hryk2F9",
     ]);
-    // One product, two prices: monthly $12.00, yearly $120.00.
+    // The original product's monthly $12.00 and yearly $120.00 prices.
     expect(allowlistedPrice("price_1UTROkRjuVQmoRtwbV74dppO")).toEqual({
       product: "prod_VUQCFB6rHvr93u",
       amount: 1200,
@@ -188,6 +189,11 @@ describe("the price allowlist (D3 §3.3)", () => {
     expect(allowlistedPrice("price_1UTROkRjuVQmoRtwcTMfvFr4")).toEqual({
       product: "prod_VUQCFB6rHvr93u",
       amount: 12000,
+      currency: "usd",
+    });
+    expect(allowlistedPrice("price_1UhIQpLthLGuGXfz4Hryk2F9")).toEqual({
+      product: "prod_VijuQO63388iyC",
+      amount: 1200,
       currency: "usd",
     });
     // And nothing else is on it — including every BrandBoost price on the same

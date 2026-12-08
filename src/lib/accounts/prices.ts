@@ -37,6 +37,13 @@ export const COPY_SHELF_PRICES: Record<string, AllowlistedPrice> = {
     amount: 12000,
     currency: "usd",
   },
+  // Live CopyShelf Pro monthly price on Stripe account acct_1UhGC3LthLGuGXfz,
+  // verified from a paid invoice payload.
+  price_1UhIQpLthLGuGXfz4Hryk2F9: {
+    product: "prod_VijuQO63388iyC",
+    amount: 1200,
+    currency: "usd",
+  },
 };
 
 /**
