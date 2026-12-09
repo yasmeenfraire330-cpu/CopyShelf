@@ -6,9 +6,9 @@ import { SITE_URL, socialMeta } from "~/lib/social";
 import { LivingLogo } from "~/components/LivingLogo";
 
 const TERMS_URL = `${SITE_URL}terms`;
-const PAGE_TITLE = "CopyShelf terms — using the generator, Pro and cancellations";
+const PAGE_TITLE = "Terms of Service — CopyShelf";
 const PAGE_DESCRIPTION =
-  "The terms for using CopyShelf: what the generator does, who owns the copy it writes, CopyShelf Pro pricing and cancellation, and your responsibility for what you publish.";
+  "By using CopyShelf you agree to these terms. The generator, limits and pricing described here are the product as it is today.";
 
 export const Route = createFileRoute("/terms")({
   component: TermsPage,
@@ -62,16 +62,15 @@ function TermsPage() {
             Legal
           </p>
           <h1 className="mt-2 text-3xl font-bold tracking-tight text-balance sm:text-4xl">
-            Terms of use
+            Terms of Service
           </h1>
           <p className="mt-3 text-lg leading-relaxed text-slate-600 dark:text-slate-300">
-            Last updated 28 November 2026. By using CopyShelf you agree to these
-            terms. CopyShelf is in beta, and the generator, limits and pricing on
-            this page describe the product as it is today.
+            Effective December 9, 2026. By using CopyShelf you agree to these terms. The generator,
+            limits and pricing described here are the product as it is today.
           </p>
 
           <section className="mt-10 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">What CopyShelf does</h2>
+            <h2 className="text-lg font-semibold">1. What CopyShelf does</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               CopyShelf writes listing copy from the product notes you give it: a
               title of 60 characters or fewer, exactly five benefit bullets, a
@@ -84,7 +83,7 @@ function TermsPage() {
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Your copy, your responsibility</h2>
+            <h2 className="text-lg font-semibold">2. Your copy, your responsibility</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               The copy is yours, written from your own product details. You may use
               it in your store, your ads, or anywhere else you sell, with no extra
@@ -97,7 +96,7 @@ function TermsPage() {
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Free use and limits</h2>
+            <h2 className="text-lg font-semibold">3. Accounts and free use</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               CopyShelf generates on an account: sign in or create a free account
               and your account gets 1 free generation per account, ever — not per
@@ -111,7 +110,7 @@ function TermsPage() {
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">CopyShelf Pro</h2>
+            <h2 className="text-lg font-semibold">4. CopyShelf Pro</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               CopyShelf Pro is $12 a month, or $120 a year (two months free). Pro
               raises your account to 100 generations a day, and history is on
@@ -133,14 +132,14 @@ function TermsPage() {
               </a>
               . See{" "}
               <a href="/refunds" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
-                Refunds and cancellations
+                Refunds and Cancellations
               </a>
               .
             </p>
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Fair use</h2>
+            <h2 className="text-lg font-semibold">5. Fair use</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               Do not use CopyShelf to mislead buyers, to generate copy for products
               you do not sell, or to abuse the generator or rate limits. We may
@@ -149,7 +148,7 @@ function TermsPage() {
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Contact</h2>
+            <h2 className="text-lg font-semibold">6. Contact</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               Questions about these terms:{" "}
               <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
@@ -171,7 +170,7 @@ function TermsPage() {
             <p className="font-semibold text-slate-700 dark:text-slate-200">
               CopyShelf — product copy for small stores
             </p>
-            <p>© {new Date().getFullYear()} CopyShelf · In beta</p>
+            <p>© {new Date().getFullYear()} CopyShelf</p>
           </div>
           <nav className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
             {GUIDES.map((guide) => (
@@ -186,13 +185,13 @@ function TermsPage() {
               FAQ
             </a>
             <a href="/privacy" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Privacy
+              Privacy Policy
             </a>
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Terms
+              Terms of Service
             </a>
             <a href="/refunds" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Refunds
+              Refunds and Cancellations
             </a>
             <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Support

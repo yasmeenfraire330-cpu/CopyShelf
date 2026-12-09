@@ -6,9 +6,9 @@ import { SITE_URL, socialMeta } from "~/lib/social";
 import { LivingLogo } from "~/components/LivingLogo";
 
 const PRIVACY_URL = `${SITE_URL}privacy`;
-const PAGE_TITLE = "CopyShelf privacy policy — what we collect and why";
+const PAGE_TITLE = "Privacy Policy — CopyShelf";
 const PAGE_DESCRIPTION =
-  "What CopyShelf collects when you generate listing copy, what is saved to your account, how payments work, and how to ask for your data to be deleted.";
+  "CopyShelf is a listing-copy generator for small stores. This page explains what we collect, why we collect it, and how to ask us to delete it.";
 
 export const Route = createFileRoute("/privacy")({
   component: PrivacyPage,
@@ -62,16 +62,15 @@ function PrivacyPage() {
             Legal
           </p>
           <h1 className="mt-2 text-3xl font-bold tracking-tight text-balance sm:text-4xl">
-            Privacy policy
+            Privacy Policy
           </h1>
           <p className="mt-3 text-lg leading-relaxed text-slate-600 dark:text-slate-300">
-            Last updated 28 November 2026. CopyShelf is a listing-copy generator for
-            small stores. This page describes what we collect, why, and how to ask
-            us to delete it.
+            Effective December 9, 2026. CopyShelf is a listing-copy generator for small stores.
+            This page explains what we collect, why we collect it, and how to ask us to delete it.
           </p>
 
           <section className="mt-10 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">What you type in</h2>
+            <h2 className="text-lg font-semibold">1. What you type in</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               When you use the generator, you type in a product name, an optional
               category, your raw product notes, an optional target customer, a tone,
@@ -89,7 +88,7 @@ function PrivacyPage() {
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Your account</h2>
+            <h2 className="text-lg font-semibold">2. Your account</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               Accounts use email and password — there is no social login. We store
               your email address and your saved generations, so the history page can
@@ -99,17 +98,17 @@ function PrivacyPage() {
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Payments</h2>
+            <h2 className="text-lg font-semibold">3. Payments</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
-              Payments run through Stripe&apos;s hosted checkout, so card details never
-              touch CopyShelf. Your Pro status is matched to your account by the
-              email you paid with, or by Stripe&apos;s own customer and subscription
-              IDs. CopyShelf does not store card numbers.
+              Payments run through Stripe&apos;s hosted checkout, so card details never touch CopyShelf.
+              Your Pro status is matched to your account by the Stripe customer and subscription IDs
+              created for the account you were signed in to when you paid.
+              CopyShelf does not store card numbers.
             </p>
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Rate limits</h2>
+            <h2 className="text-lg font-semibold">4. Usage limits</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
               CopyShelf generates on an account: 1 free generation per account, ever
               — not per day. Once that generation has succeeded, the account shows
@@ -120,14 +119,31 @@ function PrivacyPage() {
           </section>
 
           <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
-            <h2 className="text-lg font-semibold">Deletion and questions</h2>
+            <h2 className="text-lg font-semibold">5. Deletion</h2>
             <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
-              To ask for your account and saved generations to be deleted, or to ask
-              anything about this policy, write to{" "}
+              To ask for your account and saved generations to be deleted, write to{" "}
               <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
                 support@getcopyshelf.com
               </a>
-              . If this policy changes, the date above will change too.
+              .
+            </p>
+          </section>
+
+          <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
+            <h2 className="text-lg font-semibold">6. Changes to this policy</h2>
+            <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+              If this policy changes, the date at the top of this page changes too.
+            </p>
+          </section>
+
+          <section className="mt-2 border-t border-slate-200 py-6 dark:border-white/10">
+            <h2 className="text-lg font-semibold">7. Contact</h2>
+            <p className="mt-2 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+              Questions about this policy or your data:{" "}
+              <a href="mailto:support@getcopyshelf.com" className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800 dark:text-emerald-300">
+                support@getcopyshelf.com
+              </a>
+              .
             </p>
           </section>
 
@@ -144,7 +160,7 @@ function PrivacyPage() {
             <p className="font-semibold text-slate-700 dark:text-slate-200">
               CopyShelf — product copy for small stores
             </p>
-            <p>© {new Date().getFullYear()} CopyShelf · In beta</p>
+            <p>© {new Date().getFullYear()} CopyShelf</p>
           </div>
           <nav className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
             {GUIDES.map((guide) => (
@@ -159,13 +175,13 @@ function PrivacyPage() {
               FAQ
             </a>
             <a href="/privacy" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Privacy
+              Privacy Policy
             </a>
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Terms
+              Terms of Service
             </a>
             <a href="/refunds" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Refunds
+              Refunds and Cancellations
             </a>
             <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Support

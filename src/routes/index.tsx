@@ -828,7 +828,7 @@ function Home() {
             <p className="font-semibold text-slate-700 dark:text-slate-200">
               CopyShelf — product copy for small stores
             </p>
-            <p>© {new Date().getFullYear()} CopyShelf · In beta</p>
+            <p>© {new Date().getFullYear()} CopyShelf</p>
           </div>
           <nav className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
             {GUIDES.map((guide) => (
@@ -847,13 +847,13 @@ function Home() {
               FAQ
             </a>
             <a href="/privacy" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Privacy
+              Privacy Policy
             </a>
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Terms
+              Terms of Service
             </a>
             <a href="/refunds" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Refunds
+              Refunds and Cancellations
             </a>
             <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Support

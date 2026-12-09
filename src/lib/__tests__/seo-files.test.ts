@@ -75,8 +75,8 @@ describe("public/sitemap.xml", () => {
     expect(lastmods).toHaveLength(SITEMAP_PATHS.length);
     for (const entry of lastmods) {
       const value = entry.replace(/<\/?lastmod>/g, "");
-      // Older pages keep 2026-11-06; pages added 28 Nov 2026 use that date.
-      expect(["2026-11-06", "2026-11-07", "2026-11-28", "2026-12-01", "2026-12-02"]).toContain(value);
+      // Older pages keep their original dates; legal pages were updated 9 Dec 2026.
+      expect(["2026-11-06", "2026-11-07", "2026-12-01", "2026-12-09"]).toContain(value);
       expect(Number.isNaN(Date.parse(value))).toBe(false);
     }
   });

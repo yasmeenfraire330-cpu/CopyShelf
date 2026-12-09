@@ -7,9 +7,9 @@ import { MobileMenu } from "~/components/MobileMenu";
 import { SITE_URL, socialMeta } from "~/lib/social";
 
 const REFUNDS_URL = `${SITE_URL}refunds`;
-const PAGE_TITLE = "Refunds and cancellations — CopyShelf";
+const PAGE_TITLE = "Refunds and Cancellations — CopyShelf";
 const PAGE_DESCRIPTION =
-  "How CopyShelf Pro refunds and cancellations work: cancel any time, cancellation takes effect at the end of the billing period, and refunds are reviewed case by case.";
+  "Refunds and Cancellations for CopyShelf Pro: cancel any time, cancellation takes effect at the end of the billing period, and refunds are reviewed case by case.";
 
 const PORTAL_URL = "https://billing.stripe.com/p/login/9B600kese5HZ21z1vH4ko00";
 
@@ -63,10 +63,14 @@ function RefundsPage() {
 
       <main className="mx-auto max-w-3xl px-5 py-12 sm:py-16">
         <h1 className="text-3xl font-bold tracking-tight text-balance sm:text-4xl">
-          Refunds and cancellations
+          Refunds and Cancellations
         </h1>
+        <p className="mt-3 text-lg leading-relaxed text-slate-600 dark:text-slate-300">
+          Effective December 9, 2026.
+        </p>
 
         <section className="mt-8 space-y-5 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+          <h2 className="text-lg font-semibold">1. Cancelling Pro</h2>
           <p>
             CopyShelf Pro is $12 per month or $120 per year. You can cancel at any time through the{" "}
             <a href={PORTAL_URL} className={LINK_CLASS}>
@@ -79,7 +83,10 @@ function RefundsPage() {
             . Cancellation takes effect at the end of your current billing period. Pro remains active
             until that date, and your account then returns to the free plan.
           </p>
+        </section>
 
+        <section className="mt-8 space-y-5 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+          <h2 className="text-lg font-semibold">2. Refund policy</h2>
           <p>
             Cancelling does not automatically create a refund for the current billing period. Yearly
             plans do not receive partial refunds for unused time.
@@ -94,7 +101,10 @@ function RefundsPage() {
             with the email address on your CopyShelf account and the date of the charge. We will
             review the request and reply within 1 business day, Monday through Friday.
           </p>
+        </section>
 
+        <section className="mt-8 space-y-5 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+          <h2 className="text-lg font-semibold">3. How refunds are paid</h2>
           <p>
             Approved refunds are returned to the original payment method through Stripe. The time for
             the money to appear depends on your bank or card provider.
@@ -104,7 +114,10 @@ function RefundsPage() {
             If a full refund is issued for a Pro charge, Pro access for that purchase may end when the
             refund is processed.
           </p>
+        </section>
 
+        <section className="mt-8 space-y-5 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
+          <h2 className="text-lg font-semibold">4. Contact</h2>
           <p>
             For billing questions, contact{" "}
             <a href="mailto:support@getcopyshelf.com" className={LINK_CLASS}>
@@ -121,7 +134,7 @@ function RefundsPage() {
             <p className="font-semibold text-slate-700 dark:text-slate-200">
               CopyShelf — product copy for small stores
             </p>
-            <p>© {new Date().getFullYear()} CopyShelf · In beta</p>
+            <p>© {new Date().getFullYear()} CopyShelf</p>
           </div>
           <nav className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
             {GUIDES.map((guide) => (
@@ -136,13 +149,13 @@ function RefundsPage() {
               FAQ
             </a>
             <a href="/privacy" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Privacy
+              Privacy Policy
             </a>
             <a href="/terms" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Terms
+              Terms of Service
             </a>
             <a href="/refunds" className="transition hover:text-slate-700 dark:hover:text-slate-200">
-              Refunds
+              Refunds and Cancellations
             </a>
             <a href="/support" className="transition hover:text-slate-700 dark:hover:text-slate-200">
               Support
