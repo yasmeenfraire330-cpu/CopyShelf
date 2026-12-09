@@ -44,6 +44,15 @@ export const COPY_SHELF_PRICES: Record<string, AllowlistedPrice> = {
     amount: 1200,
     currency: "usd",
   },
+  // Live CopyShelf Pro yearly price on Stripe account acct_1UhGC3LthLGuGXfz,
+  // $120.00/year confirmed from the live yearly payment link. The product id is
+  // assumed to be the same CopyShelf Pro product as the monthly until the
+  // account is readable.
+  price_1UhITaLthLGuGXfzePVj7WJ9: {
+    product: "prod_VijuQO63388iyC",
+    amount: 12000,
+    currency: "usd",
+  },
 };
 
 /**

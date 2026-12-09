@@ -179,6 +179,7 @@ describe("the price allowlist (D3 §3.3)", () => {
       "price_1UTROkRjuVQmoRtwbV74dppO",
       "price_1UTROkRjuVQmoRtwcTMfvFr4",
       "price_1UhIQpLthLGuGXfz4Hryk2F9",
+      "price_1UhITaLthLGuGXfzePVj7WJ9",
     ]);
     // The original product's monthly $12.00 and yearly $120.00 prices.
     expect(allowlistedPrice("price_1UTROkRjuVQmoRtwbV74dppO")).toEqual({

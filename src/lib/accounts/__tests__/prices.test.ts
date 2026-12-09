@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { setCopyShelfPricesForTests, verifyAllowlistedPurchase } from "../prices";
+import { COPY_SHELF_PRICES, setCopyShelfPricesForTests, verifyAllowlistedPurchase } from "../prices";
 
 describe("live CopyShelf price allowlist", () => {
   beforeEach(() => setCopyShelfPricesForTests(null));
@@ -17,6 +17,20 @@ describe("live CopyShelf price allowlist", () => {
       entry: { product: "prod_VijuQO63388iyC", amount: 1200, currency: "usd" },
       priceId: "price_1UhIQpLthLGuGXfz4Hryk2F9",
     });
+  });
+
+  test("accepts the live yearly price at 12000 usd", () => {
+    const priceId = "price_1UhITaLthLGuGXfzePVj7WJ9";
+    const entry = { product: "prod_VijuQO63388iyC", amount: 12000, currency: "usd" } as const;
+
+    expect(COPY_SHELF_PRICES[priceId]).toEqual(entry);
+    expect(
+      verifyAllowlistedPurchase({
+        priceIds: [priceId],
+        amount: 12000,
+        currency: "usd",
+      }),
+    ).toEqual({ ok: true, entry, priceId });
   });
 
   test("still refuses an unknown price", () => {
