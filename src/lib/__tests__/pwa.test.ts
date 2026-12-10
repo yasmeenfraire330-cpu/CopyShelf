@@ -22,7 +22,7 @@ describe("PWA manifest and icons", () => {
     expect(manifest.scope).toBe("/");
     expect(manifest.display).toBe("standalone");
     expect(manifest.categories).toEqual(["productivity", "business"]);
-    expect(manifest.theme_color).toBe("#1F2937");
+    expect(manifest.theme_color).toBe("#059669");
     expect(manifest.background_color).toBe("#F1F5F9");
   });
 

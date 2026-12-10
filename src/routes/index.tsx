@@ -24,13 +24,11 @@ export const Route = createFileRoute("/")({
       { title: PAGE_TITLE },
       { name: "description", content: PAGE_DESCRIPTION },
       { name: "robots", content: "index, follow" },
-      { name: "theme-color", content: "#059669" },
       ...socialMeta({ title: PAGE_TITLE, description: PAGE_DESCRIPTION, url: SITE_URL }),
     ],
     links: [
       { rel: "canonical", href: SITE_URL },
       { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
-      { rel: "apple-touch-icon", href: "/og.png" },
     ],
   }),
 });
