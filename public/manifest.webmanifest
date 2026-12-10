@@ -1,0 +1,16 @@
+{
+  "name": "CopyShelf",
+  "short_name": "CopyShelf",
+  "description": "Turn a product into listing copy: title, 5 benefit bullets, description, and SEO meta.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "categories": ["productivity", "business"],
+  "theme_color": "#1F2937",
+  "background_color": "#F1F5F9",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

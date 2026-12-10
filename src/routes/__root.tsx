@@ -1,5 +1,5 @@
 import { HeadContent, Outlet, Scripts, createRootRoute } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 
 import appCss from "~/styles/app.css?url";
 import { GUIDES } from "~/lib/guides";
@@ -10,6 +10,10 @@ export const Route = createRootRoute({
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "theme-color", content: "#1F2937" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-title", content: "CopyShelf" },
+      { name: "mobile-web-app-capable", content: "yes" },
       // No default <title> here: every real route sets its own, and a root
       // default would render before a not-found page's hoisted title (the
       // browser shows the FIRST <title>), leaving the 404 with the wrong one.
@@ -18,6 +22,8 @@ export const Route = createRootRoute({
       { rel: "stylesheet", href: appCss },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
       { rel: "alternate icon", href: "/favicon-32.png", sizes: "32x32", type: "image/png" },
+      { rel: "manifest", href: "/manifest.webmanifest" },
+      { rel: "apple-touch-icon", href: "/icons/apple-touch-icon.png", sizes: "180x180" },
     ],
   }),
   // Audit B4: a dead URL used to render a bare unstyled "Page not found" div
@@ -27,6 +33,25 @@ export const Route = createRootRoute({
   notFoundComponent: NotFoundPage,
   component: RootComponent,
 });
+
+function ServiceWorkerRegistration() {
+  useEffect(() => {
+    if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
+
+    const register = () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    };
+    if (document.readyState === "complete") {
+      register();
+      return;
+    }
+
+    window.addEventListener("load", register, { once: true });
+    return () => window.removeEventListener("load", register);
+  }, []);
+
+  return null;
+}
 
 function RootComponent() {
   return (
@@ -44,6 +69,7 @@ function RootDocument({ children }: { children: ReactNode }) {
       </head>
       <body>
         {children}
+        <ServiceWorkerRegistration />
         <Scripts />
       </body>
     </html>
